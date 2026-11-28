@@ -729,6 +729,27 @@ if (!bcCfgCols.includes('ap_aging_for_sync')) {
 const btCols = db.prepare("PRAGMA table_info(bank_transactions)").all().map(c => c.name);
 if (!btCols.includes('matched_entry_id')) db.exec("ALTER TABLE bank_transactions ADD COLUMN matched_entry_id INTEGER");
 if (!btCols.includes('source_note_id')) db.exec("ALTER TABLE bank_transactions ADD COLUMN source_note_id INTEGER"); // wire-note provenance
+if (!btCols.includes('source_rule_id')) db.exec("ALTER TABLE bank_transactions ADD COLUMN source_rule_id INTEGER"); // learned-rule provenance
+// Learned vendor coding rules: a recurring vendor's coding, learned from how a
+// person has already coded it, so the next upload can auto-code it. Grown only by
+// the post route (single-account, human codings — never notes, rules, or splits);
+// the upload gate applies a rule once it has been coded the same way >= 3 times in
+// a row. Transfers never form a rule (their offset account varies by affiliate).
+// See bankVendorKey / learnCodingRule / findCodingRule.
+db.exec(`CREATE TABLE IF NOT EXISTS bank_coding_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entity_id INTEGER NOT NULL,
+  vendor_key TEXT NOT NULL,
+  account_code TEXT,
+  project_id TEXT, class_id INTEGER, location_id INTEGER,
+  support_count INTEGER NOT NULL DEFAULT 0,
+  distinct_accounts INTEGER NOT NULL DEFAULT 1,
+  matched_count INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,
+  last_coded_at TEXT, last_matched_at TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+)`);
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_bcr_key ON bank_coding_rules(entity_id, vendor_key)");
 
 // === Turnkey Rail integration v2 migrations ===
 // Job costing: journal_lines.project_id tags each line to a Turnkey project,
@@ -4704,6 +4725,66 @@ function findCodingNote(entityId, bankAccount, row) {
   return candidates[0];
 }
 
+// Normalize a bank description to a stable vendor key: the text before the first
+// "/", upper-cased, with digit-bearing tokens (ref numbers, dates) dropped, first
+// few words kept. "ADP Tax/ADP Tax LVBIC 093018A01 ..." -> "ADP TAX". Same
+// normalization used in the Oct backtest.
+function bankVendorKey(desc) {
+  let s = String(desc || '');
+  const i = s.indexOf('/');
+  if (i > 1) s = s.slice(0, i);
+  s = s.toUpperCase().replace(/[^A-Z0-9 &]/g, ' ');
+  s = s.split(/\s+/).filter(w => w && !/\d/.test(w)).slice(0, 4).join(' ').trim();
+  if (!s) s = String(desc || '').toUpperCase().replace(/[^A-Z ]/g, ' ').split(/\s+/).filter(Boolean).slice(0, 4).join(' ');
+  return s;
+}
+
+// Transfers never form a learned rule: their offset account changes by affiliate,
+// so the amount (handled by wire notes), not the description, identifies them.
+const TRANSFER_KEY_RE = /^(INTERNET TRANSFER|FUNDS TRANSFER|TRNSFR|TRANSFER|DUE TO|DUE FROM|WIRE|TRNSF|XFER)\b/;
+
+// Learn a vendor -> account rule from a human coding, called after a post.
+// Single-account only; splits, transfers, and note/rule-sourced codings are never
+// learned. support_count counts CONSECUTIVE codings to the same account; a coding
+// to a different account switches the account and resets support to 1. The upload
+// gate (findCodingRule) only fires at support >= 3, i.e. the same account every
+// time for the last three codings.
+function learnCodingRule(entityId, row) {
+  try {
+    if (!row || !row.account_code) return;                       // single-account only
+    if (row.source_note_id || row.source_rule_id) return;        // not a human coding
+    const key = bankVendorKey(row.description);
+    if (!key || TRANSFER_KEY_RE.test(key)) return;               // skip transfers
+    const code = String(row.account_code);
+    const existing = db.prepare('SELECT * FROM bank_coding_rules WHERE entity_id=? AND vendor_key=?').get(entityId, key);
+    if (!existing) {
+      db.prepare(`INSERT INTO bank_coding_rules
+        (entity_id, vendor_key, account_code, project_id, class_id, location_id, support_count, distinct_accounts, last_coded_at)
+        VALUES (?,?,?,?,?,?,1,1,datetime('now'))`)
+        .run(entityId, key, code, row.project_id || null, row.class_id || null, row.location_id || null);
+    } else if (String(existing.account_code) === code) {
+      db.prepare(`UPDATE bank_coding_rules SET support_count=support_count+1, last_coded_at=datetime('now'),
+        project_id=?, class_id=?, location_id=? WHERE id=?`)
+        .run(row.project_id || null, row.class_id || null, row.location_id || null, existing.id);
+    } else {
+      db.prepare(`UPDATE bank_coding_rules SET account_code=?, support_count=1,
+        distinct_accounts=distinct_accounts+1, last_coded_at=datetime('now'),
+        project_id=?, class_id=?, location_id=? WHERE id=?`)
+        .run(code, row.project_id || null, row.class_id || null, row.location_id || null, existing.id);
+    }
+  } catch (e) { console.error('[learnCodingRule]', e.message); }
+}
+
+// At upload, return an active learned rule confident enough to auto-code this row:
+// the same account coded at least three times in a row. Conservative on purpose.
+function findCodingRule(entityId, row) {
+  const key = bankVendorKey(row.description);
+  if (!key || TRANSFER_KEY_RE.test(key)) return null;
+  const rule = db.prepare('SELECT * FROM bank_coding_rules WHERE entity_id=? AND vendor_key=? AND active=1').get(entityId, key);
+  if (!rule || !rule.account_code || (rule.support_count || 0) < 3) return null;
+  return rule;
+}
+
 app.get('/api/entities/:eid/bank-transactions', auth, requireEntityAccess(), (req, res) => {
   const { bank_account, status } = req.query;
   let sql = 'SELECT * FROM bank_transactions WHERE entity_id = ?'; const params = [req.params.eid];
@@ -4717,7 +4798,12 @@ app.get('/api/entities/:eid/bank-transactions', auth, requireEntityAccess(), (re
   const noteIds = [...new Set(txns.map(t => t.source_note_id).filter(Boolean))];
   const noteMap = {};
   if (noteIds.length) { for (const n of db.prepare(`SELECT * FROM bank_coding_notes WHERE id IN (${noteIds.map(()=>'?').join(',')})`).all(...noteIds)) noteMap[n.id] = n; }
-  res.json(txns.map(t => ({ ...t, splits: splitMap[t.id] || [], source_note: t.source_note_id ? (noteMap[t.source_note_id] || null) : null })));
+  const ruleIds = [...new Set(txns.map(t => t.source_rule_id).filter(Boolean))];
+  const ruleMap = {};
+  if (ruleIds.length) { for (const n of db.prepare(`SELECT * FROM bank_coding_rules WHERE id IN (${ruleIds.map(()=>'?').join(',')})`).all(...ruleIds)) ruleMap[n.id] = n; }
+  res.json(txns.map(t => ({ ...t, splits: splitMap[t.id] || [],
+    source_note: t.source_note_id ? (noteMap[t.source_note_id] || null) : null,
+    source_rule: t.source_rule_id ? (ruleMap[t.source_rule_id] || null) : null })));
 });
 
 app.post('/api/entities/:eid/bank-transactions/upload', auth, requireEntityAccess(), requireRole('Admin','Accountant'), memUpload.single('file'), async (req, res) => {
@@ -5273,6 +5359,17 @@ app.post('/api/entities/:eid/bank-transactions/upload', auth, requireEntityAcces
             }
             db.prepare("UPDATE bank_coding_notes SET matched_count=matched_count+1, last_matched_at=datetime('now') WHERE id=?").run(note.id);
             autoCoded++;
+          } else {
+            // ── No wire note: auto-code from a confident learned vendor rule ──
+            // (same account coded >= 3 times in a row; transfers never qualify).
+            const rule = findCodingRule(req.params.eid, r);
+            if (rule) {
+              const txnId = info.lastInsertRowid;
+              db.prepare("UPDATE bank_transactions SET account_code=?, project_id=?, class_id=?, location_id=?, source_rule_id=?, status='coded' WHERE id=?")
+                .run(rule.account_code, rule.project_id || null, rule.class_id || null, rule.location_id || null, rule.id, txnId);
+              db.prepare("UPDATE bank_coding_rules SET matched_count=matched_count+1, last_matched_at=datetime('now') WHERE id=?").run(rule.id);
+              autoCoded++;
+            }
           }
         }
       }
@@ -5514,6 +5611,11 @@ app.post('/api/entities/:eid/bank-transactions/post', auth, requireEntityAccess(
       }
 
       db.prepare('UPDATE bank_transactions SET status=?, je_id=? WHERE id=?').run('posted', jeId, t.id);
+      // Learn a vendor -> account rule from this coding so the next upload can
+      // auto-code the same vendor. Only single-account, human codings are learned
+      // (learnCodingRule skips splits, transfers, and note/rule-sourced rows); it
+      // never throws out of the post transaction.
+      if (!hasSplits) learnCodingRule(+req.params.eid, t);
       // Deposit splits coded to an A/R invoice also record a subledger receipt
       // against that invoice, so the aging report clears the specific document
       // while the GL keeps one clean deposit JE (Dr bank / Cr A/R control).
@@ -5608,6 +5710,39 @@ app.delete('/api/entities/:eid/bank-transactions/batch/:batchId', auth, requireE
   // either would orphan/break that GL link. Both are protected here so a batch
   // discard can never remove a finished row, even if the client miscounts.
   const r = db.prepare("DELETE FROM bank_transactions WHERE entity_id=? AND batch_id=? AND status NOT IN ('posted','matched')").run(req.params.eid, req.params.batchId);
+  res.json({ deleted: r.changes });
+});
+
+// ═══ Learned Bank Coding Rules ═══
+// Vendor -> account rules grown automatically from how a person codes recurring
+// vendors (see learnCodingRule in the post route). The upload gate applies one at
+// support_count >= 3. These endpoints let a person review, retune, deactivate, or
+// delete a rule, since a wrong rule would otherwise auto-code every month.
+app.get('/api/entities/:eid/bank-coding-rules', auth, requireEntityAccess(), (req, res) => {
+  const rows = db.prepare(`SELECT r.*, a.name AS account_name
+    FROM bank_coding_rules r
+    LEFT JOIN accounts a ON a.entity_id=r.entity_id AND a.code=r.account_code
+    WHERE r.entity_id=? ORDER BY r.active DESC, r.support_count DESC, r.vendor_key`).all(req.params.eid);
+  res.json(rows.map(r => ({ ...r, ready: (r.support_count || 0) >= 3 && !!r.active })));
+});
+
+app.put('/api/entities/:eid/bank-coding-rules/:id', auth, requireEntityAccess(), requireRole('Admin','Accountant'), (req, res) => {
+  const existing = db.prepare('SELECT * FROM bank_coding_rules WHERE id=? AND entity_id=?').get(req.params.id, req.params.eid);
+  if (!existing) return res.status(404).json({ error: 'Rule not found' });
+  const b = req.body || {};
+  const val = (k, f) => (b[k] === undefined ? f : b[k]);
+  db.prepare(`UPDATE bank_coding_rules SET account_code=?, support_count=?, active=? WHERE id=? AND entity_id=?`)
+    .run(
+      val('account_code', existing.account_code),
+      b.support_count === undefined ? existing.support_count : Number(b.support_count),
+      b.active === undefined ? existing.active : (b.active ? 1 : 0),
+      req.params.id, req.params.eid
+    );
+  res.json({ success: true });
+});
+
+app.delete('/api/entities/:eid/bank-coding-rules/:id', auth, requireEntityAccess(), requireRole('Admin','Accountant'), (req, res) => {
+  const r = db.prepare('DELETE FROM bank_coding_rules WHERE id=? AND entity_id=?').run(req.params.id, req.params.eid);
   res.json({ deleted: r.changes });
 });
 
