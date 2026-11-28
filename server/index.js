@@ -4669,11 +4669,15 @@ function parseUBS(pages, flatText) {
 // ═══ Bank Transaction Upload & Coding ═══
 
 // Find the best active coding note for a parsed statement row. Matching keys:
-// signed amount within tolerance, date inside [date_from,date_to] (open ends
-// allowed), and — if the note carries a desc_keyword — a case-insensitive
-// substring hit on the description. When several notes match, the tightest
-// amount tolerance wins (most specific), then the smallest date window, then
-// oldest note. one_shot notes already at matched_count>0 are skipped.
+// signed amount within tolerance and date inside [date_from,date_to] (open ends
+// allowed). A note's desc_keyword is NO LONGER a hard filter: a human label in
+// that field (e.g. "Due from Odyssey") must not stop a note whose amount+date
+// already identify the wire — the bank text is often just "Internet Transfer".
+// desc_keyword is used only to RANK: among notes matching the same amount+date,
+// one whose keyword actually appears in the description wins (genuine
+// disambiguation of two same-amount wires), then tightest amount tolerance, then
+// smallest date window, then oldest note. one_shot notes already at
+// matched_count>0 are skipped.
 function findCodingNote(entityId, bankAccount, row) {
   const notes = db.prepare(
     `SELECT * FROM bank_coding_notes
@@ -4681,19 +4685,22 @@ function findCodingNote(entityId, bankAccount, row) {
         AND (bank_account_code IS NULL OR bank_account_code=?)
         AND (one_shot=0 OR matched_count=0)`
   ).all(entityId, bankAccount);
+  const kwHit = n => !!(n.desc_keyword
+    && (row.description || '').toLowerCase().includes(String(n.desc_keyword).toLowerCase()));
   const candidates = notes.filter(n => {
     const tol = Number(n.amount_tolerance) || 0;
     if (Math.abs(Number(row.amount) - Number(n.match_amount)) > tol + 1e-6) return false;
     if (n.date_from && row.date < n.date_from) return false;
     if (n.date_to && row.date > n.date_to) return false;
-    if (n.desc_keyword && !(row.description || '').toLowerCase().includes(n.desc_keyword.toLowerCase())) return false;
-    return true;
+    return true;   // desc_keyword no longer rejects a note — see kwHit ranking below
   });
   if (!candidates.length) return null;
   const span = n => (n.date_from && n.date_to)
     ? (Date.parse(n.date_to) - Date.parse(n.date_from)) : Number.MAX_SAFE_INTEGER;
   candidates.sort((a, b) =>
-    (Number(a.amount_tolerance) - Number(b.amount_tolerance)) || (span(a) - span(b)) || (a.id - b.id));
+    ((kwHit(b) ? 1 : 0) - (kwHit(a) ? 1 : 0))
+    || (Number(a.amount_tolerance) - Number(b.amount_tolerance))
+    || (span(a) - span(b)) || (a.id - b.id));
   return candidates[0];
 }
 
