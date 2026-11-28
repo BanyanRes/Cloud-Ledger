@@ -728,6 +728,7 @@ if (!bcCfgCols.includes('ap_aging_for_sync')) {
 // creating a new one. matched_entry_id holds the JE id; status becomes 'matched'.
 const btCols = db.prepare("PRAGMA table_info(bank_transactions)").all().map(c => c.name);
 if (!btCols.includes('matched_entry_id')) db.exec("ALTER TABLE bank_transactions ADD COLUMN matched_entry_id INTEGER");
+if (!btCols.includes('source_note_id')) db.exec("ALTER TABLE bank_transactions ADD COLUMN source_note_id INTEGER"); // wire-note provenance
 
 // === Turnkey Rail integration v2 migrations ===
 // Job costing: journal_lines.project_id tags each line to a Turnkey project,
@@ -4706,7 +4707,10 @@ app.get('/api/entities/:eid/bank-transactions', auth, requireEntityAccess(), (re
   if (txns.length === 0) return res.json([]);
   const splits = db.prepare(`SELECT * FROM bank_transaction_splits WHERE txn_id IN (${txns.map(()=>'?').join(',')}) ORDER BY id`).all(...txns.map(t=>t.id));
   const splitMap = {}; for (const s of splits) { (splitMap[s.txn_id] = splitMap[s.txn_id] || []).push(s); }
-  res.json(txns.map(t => ({ ...t, splits: splitMap[t.id] || [] })));
+  const noteIds = [...new Set(txns.map(t => t.source_note_id).filter(Boolean))];
+  const noteMap = {};
+  if (noteIds.length) { for (const n of db.prepare(`SELECT * FROM bank_coding_notes WHERE id IN (${noteIds.map(()=>'?').join(',')})`).all(...noteIds)) noteMap[n.id] = n; }
+  res.json(txns.map(t => ({ ...t, splits: splitMap[t.id] || [], source_note: t.source_note_id ? (noteMap[t.source_note_id] || null) : null })));
 });
 
 app.post('/api/entities/:eid/bank-transactions/upload', auth, requireEntityAccess(), requireRole('Admin','Accountant'), memUpload.single('file'), async (req, res) => {
@@ -5254,11 +5258,11 @@ app.post('/api/entities/:eid/bank-transactions/upload', auth, requireEntityAcces
                 insSplit.run(txnId, s.account_code, Math.abs(Number(s.amount)), s.memo || note.memo || null,
                   s.project_id || null, s.class_id || null, s.location_id || null);
               }
-              db.prepare("UPDATE bank_transactions SET account_code=NULL, memo=?, status='coded' WHERE id=?")
-                .run(note.memo || null, txnId);
+              db.prepare("UPDATE bank_transactions SET account_code=NULL, memo=?, source_note_id=?, status='coded' WHERE id=?")
+                .run(note.memo || null, note.id, txnId);
             } else if (note.account_code) {
-              db.prepare("UPDATE bank_transactions SET account_code=?, memo=?, project_id=?, class_id=?, location_id=?, status='coded' WHERE id=?")
-                .run(note.account_code, note.memo || null, note.project_id || null, note.class_id || null, note.location_id || null, txnId);
+              db.prepare("UPDATE bank_transactions SET account_code=?, memo=?, project_id=?, class_id=?, location_id=?, source_note_id=?, status='coded' WHERE id=?")
+                .run(note.account_code, note.memo || null, note.project_id || null, note.class_id || null, note.location_id || null, note.id, txnId);
             }
             db.prepare("UPDATE bank_coding_notes SET matched_count=matched_count+1, last_matched_at=datetime('now') WHERE id=?").run(note.id);
             autoCoded++;

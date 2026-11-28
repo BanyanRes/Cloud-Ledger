@@ -4335,6 +4335,17 @@ function BankTransactions({entityId,canEdit=true,dimsEnabled=true,bankSelAcct:se
 
   const loadAccounts=useCallback(async()=>{const a=await api.getAccounts(entityId);setAccounts(a);setBankAccts(a.filter(x=>x.bank_acct||(['cash','bank','checking','savings'].some(w=>x.name.toLowerCase().includes(w))&&x.type==='Asset')));return a;},[entityId]);
   const loadTxns=useCallback(async(acct,status)=>{if(!acct)return;const t=await api.getBankTransactions(entityId,acct,status||undefined);setTxns(t);},[entityId,setTxns]);
+  const wireNoteTitle=(t)=>{const n=t.source_note;if(!n)return 'Coded from a wire note';
+    const an=(accounts.find(a=>a.code===t.account_code)||{}).name;
+    const amt=n.match_amount!=null?('$'+fmt(Math.abs(Number(n.match_amount)))+(Number(n.amount_tolerance)?(' ± $'+fmt(Number(n.amount_tolerance))):'')):'';
+    const dt=n.date_from?((!n.date_to||n.date_to===n.date_from)?n.date_from:(n.date_from+' – '+n.date_to)):'';
+    const L=['Coded from wire note'];
+    if(t.account_code)L.push('GL: '+t.account_code+(an?(' — '+an):''));
+    if(amt)L.push('Match: '+amt+(dt?(' on '+dt):''));
+    if(n.note)L.push('Note: “'+n.note+'”');
+    const meta=[n.created_by,n.created_at?String(n.created_at).slice(0,10):'',n.one_shot?'one-time':'recurring'].filter(Boolean).join(' · ');
+    if(meta)L.push(meta);
+    return L.join('\n');};
   useEffect(()=>{loadAccounts();},[loadAccounts]);
   useEffect(()=>{api.getLocations(entityId).then(d=>setLocations(d||[])).catch(()=>setLocations([]));api.getClasses(entityId).then(d=>setClasses(d||[])).catch(()=>setClasses([]));api.getProjects(entityId).then(d=>setDimProjects(d||[])).catch(()=>setDimProjects([]));},[entityId]);
   useEffect(()=>{if(selAcct)loadTxns(selAcct,statusFilter);else setTxns([]);},[selAcct,entityId]);
@@ -4425,7 +4436,7 @@ function BankTransactions({entityId,canEdit=true,dimsEnabled=true,bankSelAcct:se
           <th style={{...S.th,position:'relative',borderRight:'1px solid '+T.borderLight}}>Status{resizeHandle('status')}</th>
           <th style={{...S.th,width:36}}></th></tr></thead>
         <tbody>{filteredTxns.map(t=><tr key={t.id} style={(t.status==='posted'||t.status==='matched')?{opacity:0.5}:{}}>
-          <td style={{...S.td,color:T.textMuted,fontSize:12,borderRight:'1px solid '+T.borderLight}} title={t.date}>{t.date}</td>
+          <td style={{...S.td,color:T.textMuted,fontSize:12,borderRight:'1px solid '+T.borderLight,...(t.source_note_id?{boxShadow:'inset 3px 0 0 '+T.orange}:{})}} title={t.date}>{t.date}</td>
           <td style={{...S.td,fontWeight:500,borderRight:'1px solid '+T.borderLight}} title={t.description}>{t.description}</td>
           <td style={{...S.tdR,fontSize:15,fontWeight:700,color:t.amount>=0?T.green:T.red,borderRight:'1px solid '+T.borderLight}}>{t.amount>=0?'+':''}{fmt(t.amount)}</td>
           <td style={{...S.td,padding:'4px 6px',overflow:'visible',borderRight:'1px solid '+T.borderLight}}>{(t.status==='posted'||!canEdit)
@@ -4446,12 +4457,12 @@ function BankTransactions({entityId,canEdit=true,dimsEnabled=true,bankSelAcct:se
                     <button style={{...S.btnGhost,fontSize:10,color:T.purple,padding:'4px 6px',whiteSpace:'nowrap'}} onClick={()=>setSplitTxn(t)} title="Split across multiple accounts">Split</button>
                     </div>
                     {showDims&&<select style={{...S.inputSm,marginTop:4,width:'100%'}} value={txnDimValue(t)} onChange={e=>setTxnDim(t,e.target.value)} title="Tag a Location / Class / Project dimension"><option value="">No dimension</option>{dimOpts.map(o=><option key={o.v} value={o.v}>{o.label}</option>)}</select>}
-                  </div>)}</td>
+                  </div>)}{t.source_note_id&&<div title={wireNoteTitle(t)} style={{display:'inline-flex',alignItems:'center',gap:5,marginTop:6,background:T.orangeDim,color:T.orange,border:'1px solid '+T.orange+'30',borderRadius:999,padding:'3px 9px',fontSize:11,fontWeight:600,cursor:'default',whiteSpace:'nowrap'}}>⚡ From wire note</div>}</td>
           <td style={{...S.td,padding:'4px 6px',overflow:'visible',borderRight:'1px solid '+T.borderLight}}>{(t.status==='posted'||!canEdit)?<span style={{fontSize:12,color:T.textDim}}>{t.memo}</span>:
             (t.splits && t.splits.length>0
               ? <span style={{fontSize:11,color:T.textDim,fontStyle:'italic'}}>(per split)</span>
               : <input style={S.inputSm} placeholder="Memo" value={t.memo||''} onChange={e=>{const v=e.target.value;setTxns(prev=>prev.map(x=>x.id===t.id?{...x,memo:v}:x));}} onBlur={()=>codeTransaction(t.id,t.account_code,t.memo)}/>)}</td>
-          <td style={{...S.td,borderRight:'1px solid '+T.borderLight}}><span style={{fontSize:10,fontWeight:600,padding:'3px 8px',borderRadius:20,background:t.status==='posted'?T.greenDim:t.status==='matched'?T.tealDim:t.status==='coded'?T.accentDim:T.orangeDim,color:t.status==='posted'?T.green:t.status==='matched'?T.teal:t.status==='coded'?T.accent:T.orange}}>{t.status}</span></td>
+          <td style={{...S.td,borderRight:'1px solid '+T.borderLight}}><span style={{fontSize:10,fontWeight:600,padding:'3px 8px',borderRadius:20,background:t.status==='posted'?T.greenDim:t.status==='matched'?T.tealDim:t.status==='coded'?T.accentDim:T.orangeDim,color:t.status==='posted'?T.green:t.status==='matched'?T.teal:t.status==='coded'?T.accent:T.orange}}>{t.status}</span>{t.source_note_id&&<span style={{display:'block',fontSize:9,color:T.textDim,marginTop:3}}>auto · wire note</span>}</td>
           <td style={S.td}>{canEdit&&t.status!=='posted'&&<button style={S.btnGhost} onClick={async()=>{await api.deleteBankTransaction(entityId,t.id);setTxns(prev=>prev.filter(x=>x.id!==t.id));}}>x</button>}</td>
         </tr>)}</tbody></table></div></div>}
     {selAcct&&filteredTxns.length===0&&!uploading&&<div style={{...S.card,textAlign:'center',padding:60,color:T.textDim}}>No transactions yet. Upload a bank statement above.</div>}
