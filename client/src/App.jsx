@@ -3952,12 +3952,14 @@ function GeneralLedger({entityId,entityName,dimsEnabled,from,setFrom,to,setTo,fi
   const[begBals,setBegBals]=useState({}); // account_code -> opening balance as of day before `from`
   // Local-parts date (no UTC shift): the day before `from`, for the opening balance.
   const _prevDay=(d)=>{const x=new Date(d+'T00:00:00');x.setDate(x.getDate()-1);return x.getFullYear()+'-'+String(x.getMonth()+1).padStart(2,'0')+'-'+String(x.getDate()).padStart(2,'0');};
+  const reqSeq=useRef(0); // only the latest reload's response is applied (guards a stale empty-From fetch from overwriting a filtered one)
   const reload=useCallback(()=>{
-    Promise.all([api.getEntries(entityId,from||undefined,to||undefined),api.getAccounts(entityId)]).then(([e,a])=>{setEntries(e);setAccounts(a);});
+    const seq=++reqSeq.current;
+    Promise.all([api.getEntries(entityId,from||undefined,to||undefined),api.getAccounts(entityId)]).then(([e,a])=>{if(seq!==reqSeq.current)return;setEntries(e);setAccounts(a);});
     // Opening balances only matter when a start date is set; without `from` the
     // ledger runs from inception so every account correctly opens at 0.
     if(/^\d{4}-\d{2}-\d{2}$/.test(from)){
-      api.getBalances(entityId,{as_of:_prevDay(from),...(projFilter?{project_id:projFilter}:{})}).then(bals=>{setBegBals(Object.fromEntries((bals||[]).map(b=>[b.code,b.balance||0])));}).catch(()=>setBegBals({}));
+      api.getBalances(entityId,{as_of:_prevDay(from),...(projFilter?{project_id:projFilter}:{})}).then(bals=>{if(seq!==reqSeq.current)return;setBegBals(Object.fromEntries((bals||[]).map(b=>[b.code,b.balance||0])));}).catch(()=>{if(seq===reqSeq.current)setBegBals({});});
     } else setBegBals({});
   },[entityId,from,to,projFilter]);
   useEffect(()=>{reload();},[reload]);
