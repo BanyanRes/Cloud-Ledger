@@ -4785,6 +4785,62 @@ function findCodingRule(entityId, row) {
   return rule;
 }
 
+// One-time history seed (run once from the migrations below, guarded by app_meta):
+// build learned rules from already-posted codings so recurring vendors auto-code
+// from the first upload instead of waiting to be re-learned. SEED_SKIP_RE is
+// broader than TRANSFER_KEY_RE — for the seed we also drop generic cash-movement
+// descriptions (deposits, withdrawals, wires, X-to-Y moves) so the seed only ever
+// creates genuine-vendor rules. A rule is inserted only where none exists, so any
+// rule the live learner has already made since deploy is left untouched.
+const SEED_SKIP_RE = /WIRE|TRNSFR|TRANSFER|XFER|^(DEPOSIT|WITHDRAWAL|INCOMING|OUTGOING|VERIFY|DDA|CASH MANAGEMENT)\b|^[A-Z0-9&]+ TO [A-Z0-9&]/;
+function seedBankCodingRulesFromHistory(database) {
+  const splitTxns = new Set(database.prepare('SELECT DISTINCT txn_id FROM bank_transaction_splits').all().map(r => r.txn_id));
+  const ents = database.prepare('SELECT id FROM entities').all();
+  const ins = database.prepare(`INSERT INTO bank_coding_rules
+    (entity_id, vendor_key, account_code, project_id, class_id, location_id, support_count, distinct_accounts, last_coded_at)
+    VALUES (?,?,?,?,?,?,?,1,datetime('now'))
+    ON CONFLICT(entity_id, vendor_key) DO NOTHING`);
+  let entities = 0, total = 0, ready = 0;
+  const run = database.transaction(() => {
+    for (const ent of ents) {
+      const rows = database.prepare(`SELECT * FROM bank_transactions WHERE entity_id=? AND status='posted'
+        AND account_code IS NOT NULL AND account_code<>'' ORDER BY date, id`).all(ent.id);
+      const rules = {};
+      for (const r of rows) {
+        if (splitTxns.has(r.id)) continue;
+        const key = bankVendorKey(r.description);
+        if (!key || TRANSFER_KEY_RE.test(key) || SEED_SKIP_RE.test(key)) continue;
+        const code = String(r.account_code);
+        const e = rules[key];
+        if (!e) rules[key] = { account: code, support: 1, pid: r.project_id || null, cid: r.class_id || null, lid: r.location_id || null };
+        else if (e.account === code) { e.support++; e.pid = r.project_id || null; e.cid = r.class_id || null; e.lid = r.location_id || null; }
+        else { e.account = code; e.support = 1; e.pid = r.project_id || null; e.cid = r.class_id || null; e.lid = r.location_id || null; }
+      }
+      let any = false;
+      for (const key of Object.keys(rules)) {
+        const e = rules[key];
+        const res = ins.run(ent.id, key, e.account, e.pid, e.cid, e.lid, e.support);
+        if (res.changes > 0) { total++; any = true; if (e.support >= 3) ready++; }
+      }
+      if (any) entities++;
+    }
+  });
+  run();
+  return { entities, total, ready };
+}
+
+// Run the one-time history seed exactly once (after the helper + SEED_SKIP_RE are
+// initialized, to avoid a const temporal-dead-zone if called from the migrations).
+db.exec(`CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT)`);
+if (!db.prepare("SELECT 1 FROM app_meta WHERE key='bank_coding_rules_seeded'").get()) {
+  try {
+    const seedSummary = seedBankCodingRulesFromHistory(db);
+    db.prepare("INSERT OR REPLACE INTO app_meta (key, value) VALUES ('bank_coding_rules_seeded', ?)")
+      .run(new Date().toISOString() + ' ' + JSON.stringify(seedSummary));
+    console.log('[seed bank_coding_rules]', JSON.stringify(seedSummary));
+  } catch (e) { console.error('[seed bank_coding_rules] failed:', e.message); }
+}
+
 app.get('/api/entities/:eid/bank-transactions', auth, requireEntityAccess(), (req, res) => {
   const { bank_account, status } = req.query;
   let sql = 'SELECT * FROM bank_transactions WHERE entity_id = ?'; const params = [req.params.eid];
