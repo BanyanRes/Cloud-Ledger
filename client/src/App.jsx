@@ -4136,6 +4136,34 @@ function WireNotesModal({entityId,selAcct,bankAccts,accounts,setAccounts,setBank
   </div></div>);
 }
 
+// ═══ Learned Coding Rules Modal ═══
+function BankRulesModal({entityId,accounts,canEdit,onClose}){
+  const[rules,setRules]=useState(null);const[err,setErr]=useState('');
+  const load=useCallback(()=>{setErr('');api.getBankCodingRules(entityId).then(setRules).catch(e=>setErr(e.message));},[entityId]);
+  useEffect(()=>{load();},[load]);
+  const acctName=code=>{const a=accounts.find(x=>String(x.code)===String(code));return a?a.name:'';};
+  const toggle=async r=>{try{await api.updateBankCodingRule(entityId,r.id,{active:r.active?0:1});load();}catch(e){setErr(e.message);}};
+  const del=async r=>{if(!confirm('Delete the learned rule for "'+r.vendor_key+'"? It will stop auto-coding this vendor until it is learned again.'))return;try{await api.deleteBankCodingRule(entityId,r.id);load();}catch(e){setErr(e.message);}};
+  return(<div style={S.modal} onClick={onClose}><div className="cl-modal-box" style={{...S.modalBox,maxWidth:760}} onClick={e=>e.stopPropagation()}>
+    <div style={S.modalClose} onClick={onClose}>&times;</div>
+    <div style={{fontSize:18,fontWeight:700,color:T.textBright,marginBottom:4}}>Learned Coding Rules</div>
+    <div style={{fontSize:12,color:T.textMuted,marginBottom:16,lineHeight:1.5}}>Grown from how you code recurring vendors. A rule auto-codes the next upload once the same account has held for three codings in a row. Transfers never form a rule.</div>
+    {err&&<div style={S.err}>{err}</div>}
+    {!rules?<div style={{color:T.textDim,padding:20}}>Loading&hellip;</div>:rules.length===0?<div style={{color:T.textDim,padding:30,textAlign:'center'}}>No rules learned yet. Code a recurring vendor the same way a few times and it will appear here.</div>:
+    <table style={{...S.table,width:'100%'}}><thead><tr>
+      <th style={S.th}>Vendor</th><th style={S.th}>GL Account</th><th style={S.thR}>Seen</th><th style={S.th}>Status</th>{canEdit&&<th style={S.th}></th>}</tr></thead>
+    <tbody>{rules.map(r=><tr key={r.id} style={r.active?{}:{opacity:0.5}}>
+      <td style={{...S.td,fontWeight:600,fontFamily:'monospace',fontSize:12}}>{r.vendor_key}</td>
+      <td style={{...S.td,fontSize:12}}>{r.account_code}{(r.account_name||acctName(r.account_code))?' — '+(r.account_name||acctName(r.account_code)):''}</td>
+      <td style={{...S.tdR,fontSize:12}}>{r.support_count}&times;</td>
+      <td style={S.td}><span style={{fontSize:10,fontWeight:600,padding:'3px 8px',borderRadius:20,background:r.ready?T.greenDim:T.orangeDim,color:r.ready?T.green:T.orange}}>{r.ready?'ready':'learning'}</span></td>
+      {canEdit&&<td style={S.td}><div style={{display:'flex',gap:6}}>
+        <button style={{...S.btnGhost,fontSize:11}} onClick={()=>toggle(r)}>{r.active?'Deactivate':'Activate'}</button>
+        <button style={{...S.btnGhost,fontSize:11,color:T.red}} onClick={()=>del(r)}>Delete</button></div></td>}
+    </tr>)}</tbody></table>}
+  </div></div>);
+}
+
 // ═══ Bank Transactions (state lifted to App for navigation persistence) ═══
 // ═══ Bank Transaction Split Modal ═══
 function BankMatchModal({txn, entityId, onClose, onMatched}){
@@ -4322,6 +4350,7 @@ function BankTransactions({entityId,canEdit=true,dimsEnabled=true,bankSelAcct:se
   const[splitTxn,setSplitTxn]=useState(null);
   const[matchTxn,setMatchTxn]=useState(null);
   const[showNotes,setShowNotes]=useState(false);
+  const[showRules,setShowRules]=useState(false);
   // Dimensions (Location / Class / Project) available to tag when coding a txn.
   const[locations,setLocations]=useState([]);const[classes,setClasses]=useState([]);const[dimProjects,setDimProjects]=useState([]);
   // Resizable column widths — persisted per-user in localStorage
@@ -4345,6 +4374,13 @@ function BankTransactions({entityId,canEdit=true,dimsEnabled=true,bankSelAcct:se
     if(n.note)L.push('Note: “'+n.note+'”');
     const meta=[n.created_by,n.created_at?String(n.created_at).slice(0,10):'',n.one_shot?'one-time':'recurring'].filter(Boolean).join(' · ');
     if(meta)L.push(meta);
+    return L.join('\n');};
+  const ruleTitle=(t)=>{const r=t.source_rule;
+    const an=(accounts.find(a=>a.code===t.account_code)||{}).name;
+    const L=['Auto-coded from a learned rule'];
+    if(t.account_code)L.push('GL: '+t.account_code+(an?(' — '+an):''));
+    if(r&&r.vendor_key)L.push('Vendor key: '+r.vendor_key);
+    if(r&&r.support_count!=null)L.push('Seen '+r.support_count+'\u00d7 to the same account');
     return L.join('\n');};
   useEffect(()=>{loadAccounts();},[loadAccounts]);
   useEffect(()=>{api.getLocations(entityId).then(d=>setLocations(d||[])).catch(()=>setLocations([]));api.getClasses(entityId).then(d=>setClasses(d||[])).catch(()=>setClasses([]));api.getProjects(entityId).then(d=>setDimProjects(d||[])).catch(()=>setDimProjects([]));},[entityId]);
@@ -4405,8 +4441,10 @@ function BankTransactions({entityId,canEdit=true,dimsEnabled=true,bankSelAcct:se
             <button style={{...S.btnP,pointerEvents:'none'}}>Upload CSV / Excel / PDF</button>
             <input type="file" accept=".csv,.xlsx,.xls,.pdf" style={{position:'absolute',top:0,left:0,width:'100%',height:'100%',opacity:0,cursor:'pointer'}} onChange={onFileSelected}/></div>}
         <button style={{...S.btnS,color:T.orange,borderColor:T.orange+'40'}} onClick={()=>setShowNotes(true)} title="Leave a note during the month so a wire is auto-coded when the statement is uploaded">Wire Notes</button>
+        <button style={{...S.btnS,color:T.green,borderColor:T.green+'40'}} onClick={()=>setShowRules(true)} title="Learned vendor coding rules — review, deactivate, or delete">Rules</button>
       </div>}
     {showNotes&&<WireNotesModal entityId={entityId} selAcct={selAcct} bankAccts={bankAccts} accounts={accounts} setAccounts={setAccounts} setBankAccts={setBankAccts} locations={locations} classes={classes} dimProjects={dimProjects} dimsEnabled={dimsEnabled} canEdit={canEdit} onClose={()=>setShowNotes(false)}/>}
+    {showRules&&<BankRulesModal entityId={entityId} accounts={accounts} canEdit={canEdit} onClose={()=>setShowRules(false)}/>}
     </div>
     {err&&<div style={S.err}>{err}</div>}{msg&&<div style={S.success}>{msg}</div>}
     </div>
@@ -4435,8 +4473,8 @@ function BankTransactions({entityId,canEdit=true,dimsEnabled=true,bankSelAcct:se
           <th style={{...S.th,position:'relative',borderRight:'1px solid '+T.borderLight}}>Memo{resizeHandle('memo')}</th>
           <th style={{...S.th,position:'relative',borderRight:'1px solid '+T.borderLight}}>Status{resizeHandle('status')}</th>
           <th style={{...S.th,width:36}}></th></tr></thead>
-        <tbody>{filteredTxns.map(t=><tr key={t.id} style={(t.status==='posted'||t.status==='matched')?{opacity:0.5}:{}}>
-          <td style={{...S.td,color:T.textMuted,fontSize:12,borderRight:'1px solid '+T.borderLight,...(t.source_note_id?{boxShadow:'inset 3px 0 0 '+T.orange}:{})}} title={t.date}>{t.date}</td>
+        <tbody>{filteredTxns.map(t=><tr key={t.id} style={(t.status==='posted'||t.status==='matched')?{opacity:0.5}:(t.status==='pending'?{background:T.orangeDim}:{})}>
+          <td style={{...S.td,color:T.textMuted,fontSize:12,borderRight:'1px solid '+T.borderLight,...(t.source_note_id?{boxShadow:'inset 3px 0 0 '+T.orange}:t.source_rule_id?{boxShadow:'inset 3px 0 0 '+T.green}:t.status==='pending'?{boxShadow:'inset 3px 0 0 '+T.orange}:{})}} title={t.date}>{t.date}</td>
           <td style={{...S.td,fontWeight:500,borderRight:'1px solid '+T.borderLight}} title={t.description}>{t.description}</td>
           <td style={{...S.tdR,fontSize:15,fontWeight:700,color:t.amount>=0?T.green:T.red,borderRight:'1px solid '+T.borderLight}}>{t.amount>=0?'+':''}{fmt(t.amount)}</td>
           <td style={{...S.td,padding:'4px 6px',overflow:'visible',borderRight:'1px solid '+T.borderLight}}>{(t.status==='posted'||!canEdit)
@@ -4457,12 +4495,12 @@ function BankTransactions({entityId,canEdit=true,dimsEnabled=true,bankSelAcct:se
                     <button style={{...S.btnGhost,fontSize:10,color:T.purple,padding:'4px 6px',whiteSpace:'nowrap'}} onClick={()=>setSplitTxn(t)} title="Split across multiple accounts">Split</button>
                     </div>
                     {showDims&&<select style={{...S.inputSm,marginTop:4,width:'100%'}} value={txnDimValue(t)} onChange={e=>setTxnDim(t,e.target.value)} title="Tag a Location / Class / Project dimension"><option value="">No dimension</option>{dimOpts.map(o=><option key={o.v} value={o.v}>{o.label}</option>)}</select>}
-                  </div>)}{t.source_note_id&&<div title={wireNoteTitle(t)} style={{display:'inline-flex',alignItems:'center',gap:5,marginTop:6,background:T.orangeDim,color:T.orange,border:'1px solid '+T.orange+'30',borderRadius:999,padding:'3px 9px',fontSize:11,fontWeight:600,cursor:'default',whiteSpace:'nowrap'}}>⚡ From wire note</div>}</td>
+                  </div>)}{t.source_note_id&&<div title={wireNoteTitle(t)} style={{display:'inline-flex',alignItems:'center',gap:5,marginTop:6,background:T.orangeDim,color:T.orange,border:'1px solid '+T.orange+'30',borderRadius:999,padding:'3px 9px',fontSize:11,fontWeight:600,cursor:'default',whiteSpace:'nowrap'}}>⚡ From wire note</div>}{t.source_rule_id&&<div title={ruleTitle(t)} style={{display:'inline-flex',alignItems:'center',gap:5,marginTop:6,background:T.greenDim,color:T.green,border:'1px solid '+T.green+'30',borderRadius:999,padding:'3px 9px',fontSize:11,fontWeight:600,cursor:'default',whiteSpace:'nowrap'}}>&#10022; From rule</div>}</td>
           <td style={{...S.td,padding:'4px 6px',overflow:'visible',borderRight:'1px solid '+T.borderLight}}>{(t.status==='posted'||!canEdit)?<span style={{fontSize:12,color:T.textDim}}>{t.memo}</span>:
             (t.splits && t.splits.length>0
               ? <span style={{fontSize:11,color:T.textDim,fontStyle:'italic'}}>(per split)</span>
               : <input style={S.inputSm} placeholder="Memo" value={t.memo||''} onChange={e=>{const v=e.target.value;setTxns(prev=>prev.map(x=>x.id===t.id?{...x,memo:v}:x));}} onBlur={()=>codeTransaction(t.id,t.account_code,t.memo)}/>)}</td>
-          <td style={{...S.td,borderRight:'1px solid '+T.borderLight}}><span style={{fontSize:10,fontWeight:600,padding:'3px 8px',borderRadius:20,background:t.status==='posted'?T.greenDim:t.status==='matched'?T.tealDim:t.status==='coded'?T.accentDim:T.orangeDim,color:t.status==='posted'?T.green:t.status==='matched'?T.teal:t.status==='coded'?T.accent:T.orange}}>{t.status}</span>{t.source_note_id&&<span style={{display:'block',fontSize:9,color:T.textDim,marginTop:3}}>auto · wire note</span>}</td>
+          <td style={{...S.td,borderRight:'1px solid '+T.borderLight}}><span style={{fontSize:10,fontWeight:600,padding:'3px 8px',borderRadius:20,background:t.status==='posted'?T.greenDim:t.status==='matched'?T.tealDim:t.status==='coded'?T.accentDim:T.orangeDim,color:t.status==='posted'?T.green:t.status==='matched'?T.teal:t.status==='coded'?T.accent:T.orange}}>{t.status}</span>{t.source_note_id&&<span style={{display:'block',fontSize:9,color:T.textDim,marginTop:3}}>auto · wire note</span>}{t.source_rule_id&&<span style={{display:'block',fontSize:9,color:T.textDim,marginTop:3}}>auto · rule</span>}</td>
           <td style={S.td}>{canEdit&&t.status!=='posted'&&<button style={S.btnGhost} onClick={async()=>{await api.deleteBankTransaction(entityId,t.id);setTxns(prev=>prev.filter(x=>x.id!==t.id));}}>x</button>}</td>
         </tr>)}</tbody></table></div></div>}
     {selAcct&&filteredTxns.length===0&&!uploading&&<div style={{...S.card,textAlign:'center',padding:60,color:T.textDim}}>No transactions yet. Upload a bank statement above.</div>}

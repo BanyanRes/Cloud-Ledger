@@ -481,6 +481,10 @@ export const api = {
   createBankCodingNote: (eid, note) => request('/entities/' + eid + '/bank-coding-notes', { method: 'POST', body: note }),
   updateBankCodingNote: (eid, id, note) => request('/entities/' + eid + '/bank-coding-notes/' + id, { method: 'PUT', body: note }),
   deleteBankCodingNote: (eid, id) => request('/entities/' + eid + '/bank-coding-notes/' + id, { method: 'DELETE' }),
+  // Learned vendor coding rules
+  getBankCodingRules: (eid) => request('/entities/' + eid + '/bank-coding-rules'),
+  updateBankCodingRule: (eid, id, body) => request('/entities/' + eid + '/bank-coding-rules/' + id, { method: 'PUT', body }),
+  deleteBankCodingRule: (eid, id) => request('/entities/' + eid + '/bank-coding-rules/' + id, { method: 'DELETE' }),
   uploadBankCodingNoteFiles: (eid, id, files) => {
     const fd = new FormData();
     for (const f of files) fd.append('files', f);
