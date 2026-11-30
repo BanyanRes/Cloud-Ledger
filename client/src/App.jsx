@@ -8341,6 +8341,13 @@ function Requisitions({entityId,entityName,canEdit=true,reqState,setReqState}){
   const[finConfirm,setFinConfirm]=useState(false);
   const[nextAsOfPhase,setNextAsOfPhase]=useState(null);// which finalized phase's 'start next' as-of prompt is open (null=closed)
   const[nextAsOf,setNextAsOf]=useState('');// the as-of date entered for the next requisition
+  // Bill.com coding modal: write this req's codings onto the matching Bill.com bills.
+  const[recOpen,setRecOpen]=useState(false);const[recReq,setRecReq]=useState(null);
+  const[recBusy,setRecBusy]=useState(false);const[recErr,setRecErr]=useState('');
+  const[recData,setRecData]=useState(null);const[recSel,setRecSel]=useState({});
+  const[recConfirm,setRecConfirm]=useState('');const[recResult,setRecResult]=useState(null);
+  const openRecode=async(reqNum)=>{setRecOpen(true);setRecReq(reqNum);setRecData(null);setRecResult(null);setRecErr('');setRecConfirm('');setRecSel({});setRecBusy(true);try{const d=await api.billcomRecodePreview(entityId,reqNum);setRecData(d);const sel={};(d.eligible||[]).forEach(e=>{sel[e.bill_id]=true;});setRecSel(sel);}catch(e){setRecErr(e.message);}finally{setRecBusy(false);}};
+  const applyRecode=async()=>{if(!recData)return;const ids=Object.keys(recSel).filter(k=>recSel[k]);if(!ids.length){setRecErr('Select at least one bill to code.');return;}setRecBusy(true);setRecErr('');try{const r=await api.billcomRecodeApply(entityId,{req:recReq,live:true,confirm_token:recData.token,bill_ids:ids});setRecResult(r);}catch(e){setRecErr(e.message);}finally{setRecBusy(false);}};
   const[showReview,setShowReview]=useState(false);
   const[hlInv,setHlInv]=useState(null);
   const jumpToInvoice=(id)=>{setHlInv(id);const el=document.getElementById('inv-'+id);if(el)el.scrollIntoView({behavior:'smooth',block:'center'});setTimeout(()=>setHlInv(null),2000);};
@@ -8719,6 +8726,50 @@ function Requisitions({entityId,entityName,canEdit=true,reqState,setReqState}){
       {ftErr&&<div style={{...S.err,padding:8,background:T.redDim,borderRadius:6,border:'1px solid '+T.red+'30',margin:'10px 0'}}>{ftErr}</div>}
       <button style={{...S.btnP,marginTop:12}} disabled={ftBusy||ftRows.filter(r=>r.file).length===0} onClick={createFirstTime}>{ftBusy?'Creating\u2026':(ftRows.filter(r=>r.file).length>1?'Create 2 requisition drafts':'Create requisition draft')}</button>
     </div>}
+    {recOpen&&(()=>{const d=recData;const sm=(d&&d.summary)||{};const elig=(d&&d.eligible)||[];const rws=(d&&d.rows)||[];const selIds=Object.keys(recSel).filter(k=>recSel[k]);const canApply=!recBusy&&!recResult&&selIds.length>0&&recConfirm.trim()===String(recReq);const other=rws.filter(r=>r.status!=='WILL_CODE'&&r.status!=='ALREADY_CODED');const pills=[['WILL_CODE','to code',T.green],['ALREADY_CODED','already coded',T.textMuted],['NEEDS_MAPPING','need mapping',T.orange],['LOCKED','locked',T.orange],['MULTI_CODE','multi-code',T.orange],['MULTI_LINE','multi-line',T.orange],['AMBIGUOUS','ambiguous',T.textMuted],['NO_MATCH','no match',T.textMuted]];return(
+      <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:2000,display:'flex',alignItems:'flex-start',justifyContent:'center',overflowY:'auto',padding:'40px 16px'}} onClick={()=>{if(!recBusy)setRecOpen(false);}}>
+        <div style={{background:T.bgElevated,border:'1px solid '+T.border,borderRadius:12,width:'min(760px,100%)',padding:20,boxSizing:'border-box'}} onClick={e=>e.stopPropagation()}>
+          <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}>
+            <div style={{fontSize:16,fontWeight:600,color:T.text}}>Code Bill.com bills &mdash; Req {recReq!=null?('#'+recReq):''}</div>
+            <button style={{...S.btnS,padding:'2px 10px'}} disabled={recBusy} onClick={()=>setRecOpen(false)}>&times;</button>
+          </div>
+          <div style={{fontSize:12,color:T.textMuted,marginBottom:14}}>Writes this requisition&#39;s coding onto the matching uncoded Bill.com bills. The Bill.com &rarr; GL sync records it afterward. Approved or paid bills are skipped.</div>
+          {recBusy&&!d&&<div style={{fontSize:13,color:T.textMuted,padding:'12px 0'}}>Reading bills from Bill.com&hellip;</div>}
+          {recErr&&<div style={{fontSize:13,color:T.red,marginBottom:12}}>{recErr}</div>}
+          {d&&!recResult&&<>
+            <div style={{display:'flex',gap:8,flexWrap:'wrap',marginBottom:14}}>
+              {pills.filter(x=>sm[x[0]]).map(x=><span key={x[0]} style={{fontSize:12,color:x[2],border:'1px solid '+T.border,borderRadius:6,padding:'3px 8px'}}>{sm[x[0]]} {x[1]}</span>)}
+            </div>
+            {elig.length===0?<div style={{fontSize:13,color:T.textMuted,padding:'8px 0'}}>No uncoded bills to code for this requisition.</div>:
+            <div style={{maxHeight:300,overflowY:'auto',border:'1px solid '+T.border,borderRadius:8}}>
+              <table style={{width:'100%',borderCollapse:'collapse',fontSize:12}}>
+                <thead><tr style={{color:T.textMuted,textAlign:'left'}}><th style={{padding:'6px 8px'}}><input type="checkbox" checked={selIds.length===elig.length} onChange={e=>{const v=e.target.checked;const s={};elig.forEach(x=>{s[x.bill_id]=v;});setRecSel(s);}}/></th><th style={{padding:'6px 8px'}}>Invoice</th><th style={{padding:'6px 8px',textAlign:'right'}}>Amount</th><th style={{padding:'6px 8px'}}>Coding</th></tr></thead>
+                <tbody>{elig.map(e=><tr key={e.bill_id} style={{borderTop:'1px solid '+T.border}}>
+                  <td style={{padding:'6px 8px'}}><input type="checkbox" checked={!!recSel[e.bill_id]} onChange={ev=>setRecSel(s=>({...s,[e.bill_id]:ev.target.checked}))}/></td>
+                  <td style={{padding:'6px 8px',color:T.text}}>{e.invoice}</td>
+                  <td style={{padding:'6px 8px',textAlign:'right',fontFamily:'monospace'}}>{Number(e.amount).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</td>
+                  <td style={{padding:'6px 8px',color:T.textMuted}}>{e.from||'uncoded'} &rarr; <span style={{color:T.green,fontFamily:'monospace'}}>{e.to}</span></td>
+                </tr>)}</tbody>
+              </table>
+            </div>}
+            {other.length>0&&<div style={{fontSize:11.5,color:T.textMuted,marginTop:8}}>{other.length} not coded: {other.slice(0,6).map(r=>r.bill_no+' ('+String(r.status).toLowerCase().replace(/_/g,' ')+')').join(', ')}{other.length>6?'\u2026':''}</div>}
+            {elig.length>0&&<div style={{marginTop:16,paddingTop:14,borderTop:'1px solid '+T.border}}>
+              <div style={{fontSize:12,color:T.textMuted,marginBottom:6}}>This writes to Bill.com. Type <b style={{color:T.text}}>{recReq}</b> to confirm.</div>
+              <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+                <input style={{...S.inputSm,width:120}} value={recConfirm} onChange={e=>setRecConfirm(e.target.value)} placeholder={String(recReq)}/>
+                <button style={{...S.btnP,opacity:canApply?1:.5,cursor:canApply?'pointer':'not-allowed'}} disabled={!canApply} onClick={applyRecode}>{recBusy?'Coding\u2026':('Code '+selIds.length+' bill'+(selIds.length===1?'':'s'))}</button>
+                <button style={{...S.btnS,color:T.textMuted}} disabled={recBusy} onClick={()=>setRecOpen(false)}>Cancel</button>
+              </div>
+            </div>}
+          </>}
+          {recResult&&<div>
+            <div style={{fontSize:14,fontWeight:600,color:T.green,marginBottom:8}}>Coded {(recResult.applied||[]).length} bill{(recResult.applied||[]).length===1?'':'s'} in Bill.com.</div>
+            {(recResult.errors||[]).length>0&&<div style={{fontSize:12,color:T.red,marginBottom:8}}>{recResult.errors.length} failed: {recResult.errors.slice(0,5).map(x=>x.invoice+' ('+(x.error||x.status)+')').join('; ')}</div>}
+            <div style={{fontSize:12,color:T.textMuted,marginBottom:12}}>Run the Bill.com sync to pull the coding into the GL.</div>
+            <button style={S.btnP} onClick={()=>setRecOpen(false)}>Done</button>
+          </div>}
+        </div>
+      </div>);})()}
     {(()=>{const fin=finalizedList.find(f=>(f.phase||'')===(activePhase||''))||(draftList.length===0?finalizedList[0]:null);if(!fin||draft)return null;return(
       <div style={{...S.card,marginBottom:16,borderLeft:'4px solid '+T.green}}>
         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:8,marginBottom:10}}>
@@ -8731,6 +8782,7 @@ function Requisitions({entityId,entityName,canEdit=true,reqState,setReqState}){
           : fin.from_file ? <div style={{fontSize:12,color:T.textMuted,marginBottom:12}}>The last requisition report is on file in Workpapers. CloudLedger will seed the next requisition from it when you start it below.</div> : <div style={{fontSize:12,color:T.textMuted,marginBottom:12}}>Filed to Workpapers. Reopen to change invoices and re-finalize \u2014 the filed copy for this period is replaced.</div>}
         <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
           <button style={S.btnP} disabled={draftBusy||fin.file_missing} onClick={()=>{setNextAsOfPhase(fin.phase||'');setNextAsOf('');}} title={fin.file_missing?'Restore or regenerate the filed report first':''}>{draftBusy?'Starting\u2026':'Start next requisition'}</button>
+          {fin.req_number!=null&&<button style={{...S.btnS,color:T.accent,borderColor:T.accent+'55'}} disabled={draftBusy} onClick={()=>openRecode(fin.req_number)} title="Write this requisition's coding onto the matching Bill.com bills">Code bills in Bill.com</button>}
           {!fin.from_file&&<><button style={S.btnS} disabled={draftBusy} onClick={()=>reopenDraft(fin.phase||'')}>{draftBusy?'Reopening\u2026':'Reopen for edits'}</button><button style={{...S.btnS,color:T.red,borderColor:T.red+'50'}} disabled={draftBusy} onClick={()=>discardFinalized(fin.phase||'')} title="Remove this finalized requisition and return to first-time setup">{draftBusy?'Discarding…':'Discard this requisition'}</button></>}
         </div>
         {nextAsOfPhase===(fin.phase||'')&&<div style={{marginTop:12,padding:14,background:T.bgElevated,borderRadius:8,border:'1px solid '+T.border}}>

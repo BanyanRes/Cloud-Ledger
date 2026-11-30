@@ -657,6 +657,9 @@ export const api = {
   finalizeRequisitionDraft: (eid, force = false, phase) => request('/requisition/' + eid + '/draft/finalize', { method: 'POST', body: { force, phase } }),
   // Reopen the latest finalized requisition of a stream back into an editable draft.
   reopenRequisitionDraft: (eid, phase) => request('/requisition/' + eid + '/draft/reopen', { method: 'POST', body: { phase } }),
+  // Preview / apply req coding onto the matching Bill.com bills for a finalized req.
+  billcomRecodePreview: (eid, reqNumber) => request('/requisition/' + eid + '/billcom-recode?req=' + encodeURIComponent(reqNumber)),
+  billcomRecodeApply: (eid, body) => request('/requisition/' + eid + '/billcom-recode/apply', { method: 'POST', body }),
   discardRequisitionDraft: (eid, phase) => request('/requisition/' + eid + '/draft' + (phase ? ('?phase=' + encodeURIComponent(phase)) : ''), { method: 'DELETE' }),
   listDiscardedRequisitions: (eid) => request('/requisition/' + eid + '/discarded'),
   restoreDiscardedRequisition: (eid, archId) => request('/requisition/' + eid + '/discarded/' + archId + '/restore', { method: 'POST' }),

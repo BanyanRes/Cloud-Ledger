@@ -7615,113 +7615,126 @@ app.post('/api/billcom/push-coa/:entity_id', auth, requireEntityAccess('entity_i
 
 
 // ============================================================================
-// Requisition -> Bill.com coding push  (preview + guarded apply)
-// Going forward, bills arrive in Bill.com roughly/placeholder-coded and the
-// requisition process is where the real cost coding is decided. This pushes the
-// req-determined GL coding onto the matching Bill.com bills; the normal sync
-// then reads it back. PREVIEW is read-only. APPLY is dry-run by default and
-// gated: WOULD_RECODE single-line bills only, skips approved/paid bills,
-// re-verifies the bill's current coding before each PATCH (echo-back body so we
-// never guess the line shape), and requires a confirm token + explicit live:true.
-// Uses PATCH /v3/bills/{id} (modifies line details in place, keeps line ids) —
-// never PUT (which removes omitted lines).
+// Requisition -> Bill.com coding  (preview + guarded apply)
+// Workflow: invoices are uploaded to Bill.com UNCODED; the requisition report is
+// where the cost coding is decided; when a req is finalized this writes its
+// codings onto the matching Bill.com bills (overwriting whatever the line has -
+// nothing, a placeholder, or a wrong code); the normal Bill.com -> GL sync then
+// records them in the GL. PREVIEW reads the bills live from Bill.com (read-only).
+// APPLY is dry-run unless live:true, writes WILL_CODE single-line bills only,
+// skips approved/paid bills, overwrites only chartOfAccountId via echo-back PATCH
+// /v3/bills/{id} (never PUT), and requires a confirm token from a fresh preview.
 // ============================================================================
 function _recNorm(s) { return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, ''); }
-function _recAcctCodeByBillcomId(entityId) {
-  const m = new Map(); // billcom_account_id -> cl_account_code
-  for (const r of db.prepare('SELECT cl_account_code, billcom_account_id FROM billcom_account_map WHERE entity_id=?').all(entityId)) m.set(String(r.billcom_account_id), String(r.cl_account_code));
-  return m;
+function _recPick(o, ...ks) { for (const k of ks) if (o && o[k] != null) return o[k]; return null; }
+function _recBillFields(b) {
+  const inv = _recPick(b, 'invoiceNumber', 'invoice_number') || _recPick(_recPick(b, 'invoice') || {}, 'invoiceNumber', 'invoice_number') || '';
+  const amount = Number(_recPick(b, 'amount', 'invoiceAmount') || 0);
+  return { id: String(_recPick(b, 'id') || ''), inv: _recNorm(inv), amount: Math.round(amount * 100) / 100, vendorId: String(_recPick(b, 'vendorId', 'vendor_id') || '') };
 }
-function computeReqRecode(entityId, reqNumber) {
+function _recAddDays(ymd, n) { const d = new Date(ymd + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+
+// Reads the bills live from Bill.com and plans the coding for one finalized req.
+async function buildReqCodingPlan(entityId, reqNumber, ctx) {
   const TOL = 0.01;
-  const names = {};
-  for (const r of db.prepare('SELECT code,name FROM accounts WHERE entity_id=?').all(entityId)) names[String(r.code)] = r.name;
-  const acctIdByCode = new Map(); // cl_account_code -> billcom_account_id
-  for (const r of db.prepare('SELECT cl_account_code, billcom_account_id FROM billcom_account_map WHERE entity_id=?').all(entityId)) acctIdByCode.set(String(r.cl_account_code), String(r.billcom_account_id));
-
-  const jlStmt = db.prepare('SELECT account_code, debit FROM journal_lines WHERE entry_id=? AND debit>0');
-  const jeStmt = db.prepare('SELECT entry_num, vendor FROM journal_entries WHERE id=?');
-  const cand = [];
-  for (const r of db.prepare("SELECT billcom_id, cl_entry_id, invoice_number FROM billcom_sync_log WHERE entity_id=? AND status='success' AND sync_type='bill' AND cl_entry_id IS NOT NULL").all(entityId)) {
-    const dl = jlStmt.all(r.cl_entry_id);
-    if (!dl.length) continue;
-    const accts = [...new Set(dl.map(x => String(x.account_code)))].sort();
-    const amount = Math.round(dl.reduce((a, x) => a + x.debit, 0) * 100) / 100;
-    const je = jeStmt.get(r.cl_entry_id) || {};
-    cand.push({ inv: _recNorm(r.invoice_number), billId: String(r.billcom_id), je: je.entry_num, vendor: je.vendor || '', amount, accts, entryId: r.cl_entry_id });
+  const { sessionId, devKey, baseUrl } = ctx;
+  const acctIdByCode = new Map(); const codeByAcctId = new Map();
+  for (const r of db.prepare('SELECT cl_account_code, billcom_account_id FROM billcom_account_map WHERE entity_id=?').all(entityId)) {
+    acctIdByCode.set(String(r.cl_account_code), String(r.billcom_account_id));
+    codeByAcctId.set(String(r.billcom_account_id), String(r.cl_account_code));
   }
-  const byInv = new Map();
-  for (const c of cand) { if (!byInv.has(c.inv)) byInv.set(c.inv, []); byInv.get(c.inv).push(c); }
 
-  const seen = new Set(); const byBill = new Map();
-  for (const r of db.prepare("SELECT vendor,bill_number,amount,cost_code,cost_code_name FROM requisition_invoice WHERE entity_id=? AND req_number=? AND cost_code<>'' AND bill_number IS NOT NULL AND bill_number<>''").all(entityId, reqNumber)) {
+  // Current req codings. requisition_invoice is stamped with req_number at finalize.
+  const seen = new Set(); const byBill = new Map(); const allDates = [];
+  for (const r of db.prepare("SELECT vendor,bill_number,amount,invoice_date,cost_code,cost_code_name FROM requisition_invoice WHERE entity_id=? AND req_number=? AND cost_code<>'' AND bill_number IS NOT NULL AND bill_number<>''").all(entityId, reqNumber)) {
     const k = String(r.bill_number).trim() + '|' + String(r.cost_code).trim() + '|' + (Math.round((r.amount || 0) * 100) / 100);
     if (seen.has(k)) continue; seen.add(k);
     const bn = String(r.bill_number).trim();
     if (!byBill.has(bn)) byBill.set(bn, []); byBill.get(bn).push(r);
+    const d = String(r.invoice_date || '').slice(0, 10); if (/^\d{4}-\d{2}-\d{2}$/.test(d)) allDates.push(d);
+  }
+  const STAT = ['WILL_CODE', 'ALREADY_CODED', 'NEEDS_MAPPING', 'MULTI_CODE', 'MULTI_LINE', 'LOCKED', 'AMBIGUOUS', 'NO_MATCH', 'ERROR'];
+  if (!byBill.size) { const s = {}; for (const k of STAT) s[k] = 0; return { rows: [], summary: s, eligible: [], token: '', req_number: reqNumber, bills_scanned: 0, finalized: false }; }
+
+  // Fetch Bill.com bills in a window around the req's invoice dates.
+  const today = new Date().toISOString().slice(0, 10);
+  allDates.sort();
+  const fromDate = allDates.length ? _recAddDays(allDates[0], -90) : _recAddDays(today, -210);
+  const listed = await billcomListBillsByUpdatedWindowed({ sessionId, devKey, baseUrl, fromDate, toDate: today });
+  const byInv = new Map(); const all = [];
+  for (const b of listed) { const f = _recBillFields(b); if (!f.id) continue; all.push(f); if (!byInv.has(f.inv)) byInv.set(f.inv, []); byInv.get(f.inv).push(f); }
+
+  let vendorName = null;
+  async function ensureVendors() { if (vendorName) return; vendorName = new Map(); try { for (const v of await billcomListVendors({ sessionId, devKey, baseUrl })) vendorName.set(String(_recPick(v, 'id') || ''), _recNorm(_recPick(v, 'name', 'companyName') || '')); } catch (e) {} }
+  async function matchBill(normInv, amount, reqVendor) {
+    const cands = (byInv.get(normInv) || []).filter(x => Math.abs(x.amount - amount) <= TOL);
+    if (cands.length === 1) return [cands[0], 'inv+amt'];
+    if (cands.length > 1) { await ensureVendors(); const vv = cands.filter(x => { const vn = vendorName.get(x.vendorId) || ''; return vn && reqVendor && (vn.includes(reqVendor) || reqVendor.includes(vn)); }); return vv.length === 1 ? [vv[0], 'inv+amt+vendor'] : [null, 'ambiguous']; }
+    await ensureVendors();
+    const av = all.filter(x => Math.abs(x.amount - amount) <= TOL && (function () { const vn = vendorName.get(x.vendorId) || ''; return vn && reqVendor && (vn.includes(reqVendor) || reqVendor.includes(vn)); })());
+    return av.length === 1 ? [av[0], 'amt+vendor'] : [null, 'none'];
   }
 
-  function pickCand(list, amount, vend) {
-    if (!list || !list.length) return [null, 'none'];
-    const amt = list.filter(c => Math.abs(c.amount - amount) <= TOL);
-    if (amt.length === 1) return [amt[0], 'inv+amt'];
-    if (amt.length > 1) {
-      const vv = amt.filter(c => _recNorm(c.vendor) && (_recNorm(c.vendor).includes(vend) || vend.includes(_recNorm(c.vendor))));
-      if (vv.length === 1) return [vv[0], 'inv+amt+vendor'];
-      return [null, 'ambiguous'];
-    }
-    if (list.length === 1) return [list[0], 'inv(amt differs)'];
-    return [null, 'ambiguous'];
-  }
-
-  const rows = [];
+  const rows = []; const eligible = [];
   for (const [billNo, group] of byBill) {
     const pcodes = [...new Set(group.map(r => String(r.cost_code).trim()))].sort();
     const g0 = group[0]; const amount = Math.round((g0.amount || 0) * 100) / 100; const vend = _recNorm(g0.vendor);
-    const row = {
-      bill_no: billNo, vendor: g0.vendor, amount,
-      proposed: pcodes.join('; '), proposed_name: [...new Set(group.map(r => r.cost_code_name || ''))].join('; '),
-      bill_id: '', je: '', current: '', current_name: '', via: '', status: '', note: '',
-      target_account_id: pcodes.length === 1 ? (acctIdByCode.get(pcodes[0]) || '') : '',
-    };
-    let [c, how] = pickCand(byInv.get(_recNorm(billNo)), amount, vend);
-    if (!c) {
-      const amtv = cand.filter(x => Math.abs(x.amount - amount) <= TOL && _recNorm(x.vendor) && (_recNorm(x.vendor).includes(vend) || vend.includes(_recNorm(x.vendor))));
-      if (amtv.length === 1) { c = amtv[0]; how = 'amt+vendor(diff inv#)'; }
-      else { row.status = how === 'ambiguous' ? 'AMBIGUOUS' : 'NO_BILL_MATCH'; row.note = how === 'ambiguous' ? 'invoice#/amount matches >1 synced bill' : 'no synced Bill.com bill ties to this req invoice'; rows.push(row); continue; }
-    }
-    row.via = how; row.bill_id = c.billId; row.je = c.je;
-    row.current = c.accts.join('; '); row.current_name = c.accts.map(a => names[a] || '').join('; ');
-    const unmapped = pcodes.filter(p => !acctIdByCode.has(p));
-    if (pcodes.length > 1 || c.accts.length > 1) { row.status = 'MULTI_LINE'; row.note = 'invoice or bill has >1 coding line - single-code push unsafe'; }
-    else if (unmapped.length) { row.status = 'UNMAPPED_CODE'; row.note = 'cost code ' + unmapped.join(',') + ' has no Bill.com account mapping'; }
-    else if (c.accts[0] === pcodes[0]) { row.status = 'ALREADY_CORRECT'; }
-    else { row.status = 'WOULD_RECODE'; row.note = row.current + ' (' + row.current_name + ') -> ' + row.proposed + ' (' + row.proposed_name + ')'; }
+    const row = { bill_no: billNo, vendor: g0.vendor, amount, proposed: pcodes.join('; '), proposed_name: [...new Set(group.map(r => r.cost_code_name || ''))].join('; '), bill_id: '', current: '', via: '', status: '', note: '' };
+    const [m, how] = await matchBill(_recNorm(billNo), amount, vend);
+    if (!m) { row.status = how === 'ambiguous' ? 'AMBIGUOUS' : 'NO_MATCH'; row.note = how === 'ambiguous' ? 'invoice#/amount matches >1 Bill.com bill' : 'no Bill.com bill matches this invoice'; rows.push(row); continue; }
+    row.bill_id = m.id; row.via = how;
+    if (pcodes.length > 1) { row.status = 'MULTI_CODE'; row.note = 'req has >1 code for this invoice - needs a split bill'; rows.push(row); continue; }
+    const targetId = acctIdByCode.get(pcodes[0]) || '';
+    if (!targetId) { row.status = 'NEEDS_MAPPING'; row.note = 'cost code ' + pcodes[0] + ' has no Bill.com account mapping'; rows.push(row); continue; }
+    let detail; try { detail = await billcomGetById({ sessionId, devKey, baseUrl, resourcePath: '/bills', id: m.id, extraParams: { billApprovals: 'true' } }); }
+    catch (ex) { row.status = 'ERROR'; row.note = 'detail fetch: ' + ex.message; rows.push(row); continue; }
+    const appr = String(_recPick(detail, 'approvalStatus', 'status') || '').toUpperCase();
+    const payStat = String(_recPick(detail, 'paymentStatus') || '').toUpperCase();
+    const amtPaid = Number(_recPick(detail, 'amountPaid', 'paidAmount') || 0);
+    const lineItems = _recPick(detail, 'billLineItems', 'lineItems', 'line_items') || [];
+    if (!Array.isArray(lineItems) || lineItems.length !== 1) { row.status = 'MULTI_LINE'; row.note = 'bill has ' + (lineItems.length || 0) + ' lines - single-line only'; rows.push(row); continue; }
+    if (['APPROVED', 'APPROVING'].includes(appr) || (payStat && payStat !== 'UNPAID') || amtPaid > 0) { row.status = 'LOCKED'; row.note = 'bill is ' + (appr || payStat || 'paid') + ' - not editing'; rows.push(row); continue; }
+    const li = lineItems[0]; const cls = _recPick(li, 'classifications') || {};
+    const curCoaId = String(_recPick(li, 'chartOfAccountId', 'chart_of_account_id', 'accountId') || _recPick(cls, 'chartOfAccountId', 'chart_of_account_id', 'accountId') || '');
+    row.current = codeByAcctId.get(curCoaId) || (curCoaId ? '(other)' : 'uncoded');
+    if (curCoaId && curCoaId === targetId) { row.status = 'ALREADY_CODED'; row.note = 'already ' + pcodes[0]; rows.push(row); continue; }
+    row.status = 'WILL_CODE'; row.note = row.current + ' -> ' + pcodes[0];
+    const newLine = Object.assign({}, li, { chartOfAccountId: targetId });
+    if (cls && (cls.chartOfAccountId != null || cls.chart_of_account_id != null)) newLine.classifications = Object.assign({}, cls, { chartOfAccountId: targetId });
+    eligible.push({ bill_id: m.id, invoice: billNo, from: row.current, to: pcodes[0], amount, _patchBody: { vendorId: _recPick(detail, 'vendorId'), dueDate: _recPick(detail, 'dueDate'), paymentTermId: _recPick(detail, 'paymentTermId'), policyRematch: false, billLineItems: [newLine] } });
     rows.push(row);
   }
 
-  const STAT = ['WOULD_RECODE', 'ALREADY_CORRECT', 'UNMAPPED_CODE', 'MULTI_LINE', 'AMBIGUOUS', 'NO_BILL_MATCH'];
-  const summary = {}; for (const s of STAT) summary[s] = 0;
+  const summary = {}; for (const k of STAT) summary[k] = 0;
   for (const r of rows) summary[r.status] = (summary[r.status] || 0) + 1;
-  const eligible = rows.filter(r => r.status === 'WOULD_RECODE')
-    .map(r => ({ bill_id: r.bill_id, from: r.current, to: r.proposed, target_account_id: r.target_account_id, amount: r.amount }));
-  const token = require('crypto').createHash('sha256').update(JSON.stringify({ entityId, reqNumber, eligible })).digest('hex').slice(0, 16);
-  return { rows, summary, eligible, token, req_number: reqNumber };
+  const token = require('crypto').createHash('sha256').update(JSON.stringify({ entityId, reqNumber, e: eligible.map(e => ({ b: e.bill_id, t: e.to })) })).digest('hex').slice(0, 16);
+  return { rows, summary, eligible, token, req_number: reqNumber, bills_scanned: all.length, finalized: true };
 }
 
-// Read-only preview: what a push WOULD change for one requisition.
-app.get('/api/requisition/:entity_id/billcom-recode', auth, requireEntityAccess('entity_id'), requireRole('Admin', 'Accountant'), (req, res) => {
+async function _recLogin(entityId) {
+  const cfg = db.prepare('SELECT * FROM billcom_config WHERE entity_id = ?').get(entityId);
+  if (!cfg) throw Object.assign(new Error('Bill.com not configured for this entity'), { http: 400 });
+  const pw = billcomDecrypt(cfg.password_enc); const devKey = billcomDecrypt(cfg.dev_key_enc);
+  const session = await billcomLogin({ username: cfg.username, password: pw, orgId: cfg.org_id, devKey, baseUrl: cfg.api_base_url });
+  return { sessionId: session.sessionId, devKey, baseUrl: cfg.api_base_url };
+}
+function _recStrip(plan) { const { eligible, ...rest } = plan; return Object.assign(rest, { eligible: eligible.map(e => ({ bill_id: e.bill_id, invoice: e.invoice, from: e.from, to: e.to, amount: e.amount })) }); }
+
+// Read-only preview: reads the bills live from Bill.com and shows what the
+// button would code for one finalized requisition.
+app.get('/api/requisition/:entity_id/billcom-recode', auth, requireEntityAccess('entity_id'), requireRole('Admin', 'Accountant'), async (req, res) => {
   const entityId = parseInt(req.params.entity_id);
   const reqNumber = parseInt(req.query.req);
   if (!entityId || !reqNumber) return res.status(400).json({ error: 'entity_id and ?req=<n> required' });
-  const cfg = db.prepare('SELECT entity_id FROM billcom_config WHERE entity_id = ?').get(entityId);
-  if (!cfg) return res.status(400).json({ error: 'Bill.com not configured for this entity' });
-  try { res.json(computeReqRecode(entityId, reqNumber)); }
-  catch (ex) { res.status(500).json({ error: ex.message }); }
+  try {
+    const ctx = await _recLogin(entityId);
+    const plan = await buildReqCodingPlan(entityId, reqNumber, ctx);
+    res.json(_recStrip(plan));
+  } catch (ex) { res.status(ex.http || 502).json({ error: ex.message }); }
 });
 
-// Guarded apply. Dry-run unless body.live === true. Never fires without a
-// matching confirm token from a fresh preview.
+// Apply: code the matching Bill.com bills from the current req. Dry-run unless
+// body.live === true; a live write needs a fresh confirm token from the preview.
 app.post('/api/requisition/:entity_id/billcom-recode/apply', auth, requireEntityAccess('entity_id'), requireRole('Admin', 'Accountant'), async (req, res) => {
   const entityId = parseInt(req.params.entity_id);
   const body = req.body || {};
@@ -7729,61 +7742,28 @@ app.post('/api/requisition/:entity_id/billcom-recode/apply', auth, requireEntity
   const live = body.live === true;
   if (!entityId || !reqNumber) return res.status(400).json({ error: 'entity_id and req required' });
 
-  const fresh = computeReqRecode(entityId, reqNumber);
-  if (live && body.confirm_token !== fresh.token) {
-    return res.status(409).json({ error: 'confirm token stale - the preview changed; re-preview and retry', expected: fresh.token });
+  let ctx; try { ctx = await _recLogin(entityId); } catch (ex) { return res.status(ex.http || 502).json({ error: ex.message }); }
+  let plan; try { plan = await buildReqCodingPlan(entityId, reqNumber, ctx); } catch (ex) { return res.status(502).json({ error: ex.message }); }
+  if (live && body.confirm_token !== plan.token) {
+    return res.status(409).json({ error: 'confirm token stale - the bills changed; re-preview and retry', expected: plan.token });
   }
   const want = Array.isArray(body.bill_ids) && body.bill_ids.length ? new Set(body.bill_ids.map(String)) : null;
-  const targets = fresh.eligible.filter(e => !want || want.has(String(e.bill_id)));
+  const targets = plan.eligible.filter(e => !want || want.has(String(e.bill_id)));
 
-  const cfg = db.prepare('SELECT * FROM billcom_config WHERE entity_id = ?').get(entityId);
-  if (!cfg) return res.status(400).json({ error: 'Bill.com not configured' });
-  let session, devKey; const baseUrl = cfg.api_base_url;
-  try {
-    const pw = billcomDecrypt(cfg.password_enc); devKey = billcomDecrypt(cfg.dev_key_enc);
-    session = await billcomLogin({ username: cfg.username, password: pw, orgId: cfg.org_id, devKey, baseUrl });
-  } catch (ex) { return res.status(502).json({ error: 'login failed: ' + ex.message }); }
-  const sessionId = session.sessionId;
-  const pick = (o, ...ks) => { for (const k of ks) if (o && o[k] != null) return o[k]; return null; };
-  const idToCode = _recAcctCodeByBillcomId(entityId);
-
-  const out = { live, req_number: reqNumber, token: fresh.token, applied: [], would_apply: [], skipped: [], errors: [] };
+  const { sessionId, devKey, baseUrl } = ctx;
+  const out = { live, req_number: reqNumber, token: plan.token, applied: [], would_apply: [], errors: [] };
   for (const t of targets) {
+    if (!live) { out.would_apply.push({ bill_id: t.bill_id, invoice: t.invoice, from: t.from, to: t.to, amount: t.amount }); continue; }
     try {
-      const detail = await billcomGetById({ sessionId, devKey, baseUrl, resourcePath: '/bills', id: t.bill_id, extraParams: { billApprovals: 'true' } });
-      const appr = String(pick(detail, 'approvalStatus', 'status') || '').toUpperCase();
-      const payStat = String(pick(detail, 'paymentStatus') || '').toUpperCase();
-      const amtPaid = Number(pick(detail, 'amountPaid', 'paidAmount') || 0);
-      if (['APPROVED', 'APPROVING'].includes(appr)) { out.skipped.push({ bill_id: t.bill_id, reason: 'bill is ' + appr + ' - not re-coding' }); continue; }
-      if ((payStat && payStat !== 'UNPAID') || amtPaid > 0) { out.skipped.push({ bill_id: t.bill_id, reason: 'bill has payment activity (' + (payStat || amtPaid) + ')' }); continue; }
-      const lineItems = pick(detail, 'billLineItems', 'lineItems', 'line_items') || [];
-      if (!Array.isArray(lineItems) || lineItems.length !== 1) { out.skipped.push({ bill_id: t.bill_id, reason: 'bill has ' + (lineItems.length || 0) + ' line items - single-line only' }); continue; }
-      const li = lineItems[0];
-      const cls = pick(li, 'classifications') || {};
-      const curCoaId = String(pick(li, 'chartOfAccountId', 'chart_of_account_id', 'accountId') || pick(cls, 'chartOfAccountId', 'chart_of_account_id', 'accountId') || '');
-      const curCode = idToCode.get(curCoaId) || '';
-      if (curCode !== t.from) { out.skipped.push({ bill_id: t.bill_id, reason: 'current coding changed since preview (now ' + (curCode || curCoaId) + ', expected ' + t.from + ')' }); continue; }
-      if (!t.target_account_id) { out.skipped.push({ bill_id: t.bill_id, reason: 'no Bill.com account id for ' + t.to }); continue; }
-
-      // echo-back the existing line, change only the GL account id
-      const newLine = Object.assign({}, li, { chartOfAccountId: t.target_account_id });
-      if (cls && (cls.chartOfAccountId != null || cls.chart_of_account_id != null)) newLine.classifications = Object.assign({}, cls, { chartOfAccountId: t.target_account_id });
-      const patchBody = {
-        vendorId: pick(detail, 'vendorId'), dueDate: pick(detail, 'dueDate'),
-        paymentTermId: pick(detail, 'paymentTermId'), policyRematch: false,
-        billLineItems: [newLine],
-      };
-      if (!live) { out.would_apply.push({ bill_id: t.bill_id, from: t.from, to: t.to, amount: t.amount }); continue; }
-
       const resp = await billcomFetch(baseUrl + '/bills/' + encodeURIComponent(t.bill_id), {
-        method: 'PATCH', headers: { sessionId, devKey, 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(patchBody),
+        method: 'PATCH', headers: { sessionId, devKey, 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(t._patchBody),
       }, 20000);
-      const txt = await resp.text(); let j; try { j = JSON.parse(txt); } catch { j = null; }
-      if (!resp.ok) { out.errors.push({ bill_id: t.bill_id, status: resp.status, error: txt.slice(0, 300) }); continue; }
+      const txt = await resp.text();
+      if (!resp.ok) { out.errors.push({ bill_id: t.bill_id, invoice: t.invoice, status: resp.status, error: txt.slice(0, 300) }); continue; }
       try { db.prepare('INSERT INTO billcom_sync_log (entity_id, sync_type, billcom_id, cl_entry_id, status, message, created_at, invoice_number) VALUES (?,?,?,?,?,?,?,?)')
-        .run(entityId, 'recode', String(t.bill_id), null, 'success', 'req recode ' + t.from + ' -> ' + t.to, new Date().toISOString(), null); } catch (e) {}
-      out.applied.push({ bill_id: t.bill_id, from: t.from, to: t.to, amount: t.amount });
-    } catch (ex) { out.errors.push({ bill_id: t.bill_id, error: ex.message }); }
+        .run(entityId, 'recode', String(t.bill_id), null, 'success', 'req ' + reqNumber + ' coded ' + t.to, new Date().toISOString(), String(t.invoice)); } catch (e) {}
+      out.applied.push({ bill_id: t.bill_id, invoice: t.invoice, to: t.to, amount: t.amount });
+    } catch (ex) { out.errors.push({ bill_id: t.bill_id, invoice: t.invoice, error: ex.message }); }
   }
   res.json(out);
 });
