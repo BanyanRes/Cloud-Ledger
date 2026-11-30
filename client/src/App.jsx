@@ -8726,7 +8726,7 @@ function Requisitions({entityId,entityName,canEdit=true,reqState,setReqState}){
       {ftErr&&<div style={{...S.err,padding:8,background:T.redDim,borderRadius:6,border:'1px solid '+T.red+'30',margin:'10px 0'}}>{ftErr}</div>}
       <button style={{...S.btnP,marginTop:12}} disabled={ftBusy||ftRows.filter(r=>r.file).length===0} onClick={createFirstTime}>{ftBusy?'Creating\u2026':(ftRows.filter(r=>r.file).length>1?'Create 2 requisition drafts':'Create requisition draft')}</button>
     </div>}
-    {recOpen&&(()=>{const d=recData;const sm=(d&&d.summary)||{};const elig=(d&&d.eligible)||[];const rws=(d&&d.rows)||[];const selIds=Object.keys(recSel).filter(k=>recSel[k]);const canApply=!recBusy&&!recResult&&selIds.length>0&&recConfirm.trim()===String(recReq);const other=rws.filter(r=>r.status!=='WILL_CODE'&&r.status!=='ALREADY_CODED');const pills=[['WILL_CODE','to code',T.green],['ALREADY_CODED','already coded',T.textMuted],['NEEDS_MAPPING','need mapping',T.orange],['LOCKED','locked',T.orange],['MULTI_CODE','multi-code',T.orange],['MULTI_LINE','multi-line',T.orange],['AMBIGUOUS','ambiguous',T.textMuted],['NO_MATCH','no match',T.textMuted]];return(
+    {recOpen&&(()=>{const d=recData;const sm=(d&&d.summary)||{};const elig=(d&&d.eligible)||[];const rws=(d&&d.rows)||[];const selIds=Object.keys(recSel).filter(k=>recSel[k]);const canApply=!recBusy&&!recResult&&selIds.length>0;const other=rws.filter(r=>r.status!=='WILL_CODE'&&r.status!=='ALREADY_CODED');const pills=[['WILL_CODE','to code',T.green],['ALREADY_CODED','already coded',T.textMuted],['NEEDS_MAPPING','need mapping',T.orange],['LOCKED','locked',T.orange],['MULTI_CODE','multi-code',T.orange],['MULTI_LINE','multi-line',T.orange],['AMBIGUOUS','ambiguous',T.textMuted],['NO_MATCH','no match',T.textMuted]];return(
       <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:2000,display:'flex',alignItems:'flex-start',justifyContent:'center',overflowY:'auto',padding:'40px 16px'}} onClick={()=>{if(!recBusy)setRecOpen(false);}}>
         <div style={{background:T.bgElevated,border:'1px solid '+T.border,borderRadius:12,width:'min(760px,100%)',padding:20,boxSizing:'border-box'}} onClick={e=>e.stopPropagation()}>
           <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:6}}>
@@ -8753,13 +8753,10 @@ function Requisitions({entityId,entityName,canEdit=true,reqState,setReqState}){
               </table>
             </div>}
             {other.length>0&&<div style={{fontSize:11.5,color:T.textMuted,marginTop:8}}>{other.length} not coded: {other.slice(0,6).map(r=>r.bill_no+' ('+String(r.status).toLowerCase().replace(/_/g,' ')+')').join(', ')}{other.length>6?'\u2026':''}</div>}
-            {elig.length>0&&<div style={{marginTop:16,paddingTop:14,borderTop:'1px solid '+T.border}}>
-              <div style={{fontSize:12,color:T.textMuted,marginBottom:6}}>This writes to Bill.com. Type <b style={{color:T.text}}>{recReq}</b> to confirm.</div>
-              <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
-                <input style={{...S.inputSm,width:120}} value={recConfirm} onChange={e=>setRecConfirm(e.target.value)} placeholder={String(recReq)}/>
-                <button style={{...S.btnP,opacity:canApply?1:.5,cursor:canApply?'pointer':'not-allowed'}} disabled={!canApply} onClick={applyRecode}>{recBusy?'Coding\u2026':('Code '+selIds.length+' bill'+(selIds.length===1?'':'s'))}</button>
-                <button style={{...S.btnS,color:T.textMuted}} disabled={recBusy} onClick={()=>setRecOpen(false)}>Cancel</button>
-              </div>
+            {elig.length>0&&<div style={{marginTop:16,paddingTop:14,borderTop:'1px solid '+T.border,display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+              <button style={{...S.btnP,opacity:canApply?1:.5,cursor:canApply?'pointer':'not-allowed'}} disabled={!canApply} onClick={applyRecode}>{recBusy?'Saving\u2026':('Save to Bill.com ('+selIds.length+' bill'+(selIds.length===1?'':'s')+')')}</button>
+              <button style={{...S.btnS,color:T.textMuted}} disabled={recBusy} onClick={()=>setRecOpen(false)}>Cancel</button>
+              <span style={{fontSize:11.5,color:T.textMuted}}>Saves the coding to Bill.com.</span>
             </div>}
           </>}
           {recResult&&<div>
