@@ -7375,6 +7375,18 @@ function AutoEmails({user}){
     setBusy('att'+em.id);setErr('');try{await api.uploadAutoEmailAttachments(em.id,files);await load();}catch(e){setErr(e.message);}finally{setBusy('');}
   };
   const delAtt=async(em,a)=>{setBusy('att'+em.id+'-'+a.id);setErr('');try{await api.deleteAutoEmailAttachment(em.id,a.id);await load();}catch(e){setErr(e.message);}finally{setBusy('');}};
+  const upSig=async(file)=>{
+    if(!file)return;
+    setBusy('sig');setErr('');setMsg('');
+    try{await api.uploadAutoEmailSignature(file);setMsg('Signature updated.');await load();}
+    catch(e){setErr(e.message);}finally{setBusy('');}
+  };
+  const resetSig=async()=>{
+    if(!window.confirm('Remove the uploaded signature and revert to the built-in default?'))return;
+    setBusy('sig');setErr('');setMsg('');
+    try{await api.resetAutoEmailSignature();setMsg('Signature reverted to default.');await load();}
+    catch(e){setErr(e.message);}finally{setBusy('');}
+  };
 
   function renderForm(){
     const f=form;const set=(k,v)=>setForm({...f,[k]:v});
@@ -7422,6 +7434,20 @@ function AutoEmails({user}){
     {!data.graph_configured&&<div style={{...S.err,marginBottom:12}}>Microsoft Graph is not configured on the server — Graph (banyanres.com) sending is unavailable.</div>}
     {err&&<div style={{...S.err,marginBottom:12,fontSize:13}}>{err}</div>}
     {msg&&<div style={{marginBottom:12,padding:'8px 12px',background:'#dcfce7',color:'#166534',borderRadius:6,fontSize:13}}>{msg}</div>}
+
+    {data.signature&&data.signature.present&&<div style={{...S.card,marginBottom:14,display:'flex',alignItems:'center',gap:16,flexWrap:'wrap'}}>
+      <div style={{flex:'1 1 320px',minWidth:260}}>
+        <div style={{fontSize:13,fontWeight:700,color:T.textBright,marginBottom:2}}>Email signature</div>
+        <div style={{fontSize:12,color:T.textMuted}}>Shown below the body on every automatic email (embedded inline). {data.signature.source==='default'?'Using the built-in signature.':'Using an uploaded signature.'}</div>
+        {isAdmin&&<div style={{display:'flex',gap:8,marginTop:10,flexWrap:'wrap'}}>
+          <label style={{...S.btnS,padding:'6px 12px',cursor:'pointer',opacity:busy==='sig'?0.6:1}}>{busy==='sig'?'Uploading…':'Replace signature'}<input type="file" accept="image/*" style={{display:'none'}} disabled={busy==='sig'} onChange={e=>upSig(e.target.files&&e.target.files[0])} /></label>
+          {data.signature.source==='custom'&&<button style={S.btnS} disabled={busy==='sig'} onClick={resetSig}>Reset to default</button>}
+        </div>}
+      </div>
+      <div style={{border:'1px solid '+T.border,borderRadius:8,padding:10,background:'#fff'}}>
+        <img src={data.signature.data_uri} alt="Email signature" style={{display:'block',width:340,maxWidth:'100%',height:'auto'}} />
+      </div>
+    </div>}
 
     {editId==='new'&&form&&renderForm()}
 

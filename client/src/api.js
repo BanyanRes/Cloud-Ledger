@@ -229,6 +229,8 @@ export const api = {
   uploadAutoEmailAttachments: (id, fileList) => { const fd = new FormData(); for (const f of fileList) fd.append('files', f); return request('/admin/auto-emails/' + id + '/attachments', { method: 'POST', body: fd }); },
   deleteAutoEmailAttachment: (id, aid) => request('/admin/auto-emails/' + id + '/attachments/' + aid, { method: 'DELETE' }),
   autoEmailAttachmentUrl: (id, aid) => API_BASE + '/admin/auto-emails/' + id + '/attachments/' + aid,
+  uploadAutoEmailSignature: (file) => { const fd = new FormData(); fd.append('file', file); return request('/admin/auto-emails/signature', { method: 'POST', body: fd }); },
+  resetAutoEmailSignature: () => request('/admin/auto-emails/signature', { method: 'DELETE' }),
   // Administration: AM Fee Invoices (Banyan Residential asset-management fees)
   // Administration: Compliance Certificates (quarterly lender reporting packages)
   getComplianceCerts: () => request('/admin/compliance-certs'),

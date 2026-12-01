@@ -33,6 +33,32 @@ const DEFAULT_SIGNATURE =
   'M: 714.321.6021\n' +
   '2381 Rosecrans Ave Suite 425, El Segundo, CA 90245';
 
+// Image signature (Jimmy's branded Banyan signature). Shared across every
+// automatic email: embedded inline (CID) when sent, so it renders without the
+// recipient having to "download images". A committed PNG is the default; an
+// Admin can replace it from the page (stored in auto_email_config.sig_image).
+const fs = require('fs');
+const path = require('path');
+const SIG_ASSET = path.join(__dirname, 'assets', 'auto-email-signature.png');
+const SIG_CID = 'ae-signature';
+const SIG_WIDTH = 480; // display width in px (native is 678 — downscaled for email)
+
+function signatureImage(db) {
+  try {
+    const row = db.prepare('SELECT sig_filename, sig_mime, sig_image FROM auto_email_config WHERE id = 1').get();
+    if (row && row.sig_image && row.sig_image.length) {
+      return { filename: row.sig_filename || 'signature.png', mime: row.sig_mime || 'image/png', content: row.sig_image, source: 'custom' };
+    }
+  } catch (e) { /* table may not exist yet */ }
+  try {
+    if (fs.existsSync(SIG_ASSET)) return { filename: 'signature.png', mime: 'image/png', content: fs.readFileSync(SIG_ASSET), source: 'default' };
+  } catch (e) { /* ignore */ }
+  return null;
+}
+function sigImgHtml(src) {
+  return '<div style="margin-top:16px"><img src="' + src + '" alt="Jimmy Yun - Banyan Residential, LLC" width="' + SIG_WIDTH + '" style="width:' + SIG_WIDTH + 'px;max-width:100%;height:auto;border:0;display:block"></div>';
+}
+
 // ── date helpers ──────────────────────────────────────────────────────────────
 function pacificNow() {
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -68,12 +94,16 @@ function escapeHtml(s) {
   return String(s == null ? '' : s)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
-// Plain-text body (+ optional signature) -> simple, email-client-safe HTML.
-function bodyToHtml(bodyText, signature) {
+// Plain-text body -> simple, email-client-safe HTML. The signature is either an
+// image (sigImageSrc: a cid: reference when sending, or a data: URI for preview)
+// or, when no image is available, the plain-text signature.
+function bodyToHtml(bodyText, signature, sigImageSrc) {
   const blocks = String(bodyText || '').replace(/\r\n/g, '\n').split(/\n{2,}/);
   const paras = blocks.map((b) => '<p style="margin:0 0 12px 0">' + escapeHtml(b).replace(/\n/g, '<br>') + '</p>').join('');
   let sig = '';
-  if (signature && String(signature).trim()) {
+  if (sigImageSrc) {
+    sig = sigImgHtml(sigImageSrc);
+  } else if (signature && String(signature).trim()) {
     sig = '<p style="margin:16px 0 0 0;color:#444">' + escapeHtml(signature).replace(/\n/g, '<br>') + '</p>';
   }
   return '<div style="font-family:Calibri,Arial,sans-serif;font-size:11pt;color:#1a1a1a">' + paras + sig + '</div>';
@@ -103,11 +133,15 @@ async function graphSendMail(mailbox, msg) {
       body: { contentType: 'HTML', content: msg.html },
       toRecipients: (msg.to || []).map((a) => ({ emailAddress: { address: a } })),
       ccRecipients: (msg.cc || []).map((a) => ({ emailAddress: { address: a } })),
-      attachments: (msg.attachments || []).map((a) => ({
-        '@odata.type': '#microsoft.graph.fileAttachment',
-        name: a.filename, contentType: a.mime || 'application/octet-stream',
-        contentBytes: Buffer.isBuffer(a.content) ? a.content.toString('base64') : String(a.content),
-      })),
+      attachments: (msg.attachments || []).map((a) => {
+        const att = {
+          '@odata.type': '#microsoft.graph.fileAttachment',
+          name: a.filename, contentType: a.mime || 'application/octet-stream',
+          contentBytes: Buffer.isBuffer(a.content) ? a.content.toString('base64') : String(a.content),
+        };
+        if (a.cid) { att.isInline = true; att.contentId = a.cid; }
+        return att;
+      }),
     },
     saveToSentItems: true,
   };
@@ -127,7 +161,11 @@ async function resendSend(ctx, fromName, msg) {
   const body = {
     from: (fromName || 'CloudLedger') + ' <' + addr + '>',
     to: msg.to || [], cc: msg.cc || [], subject: msg.subject, html: msg.html,
-    attachments: (msg.attachments || []).map((a) => ({ filename: a.filename, content: Buffer.isBuffer(a.content) ? a.content.toString('base64') : String(a.content) })),
+    attachments: (msg.attachments || []).map((a) => {
+      const att = { filename: a.filename, content: Buffer.isBuffer(a.content) ? a.content.toString('base64') : String(a.content) };
+      if (a.cid) att.content_id = a.cid;
+      return att;
+    }),
   };
   try {
     const r = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -175,6 +213,11 @@ function ensureTables(db) {
       error TEXT, sent_by TEXT,
       sent_at TEXT DEFAULT (datetime('now')),
       UNIQUE(email_id, period)
+    );
+    CREATE TABLE IF NOT EXISTS auto_email_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      sig_filename TEXT, sig_mime TEXT, sig_image BLOB,
+      updated_by TEXT, updated_at TEXT DEFAULT (datetime('now'))
     );`);
 
   // Seed the "17 North Cash Excess" monthly request once. Seeded with auto-send
@@ -201,11 +244,15 @@ function attMeta(db, id) {
 function attFull(db, id) {
   return db.prepare('SELECT filename, mime, content FROM auto_email_attachments WHERE email_id = ? ORDER BY id').all(id);
 }
-function rowForClient(db, r, period) {
+function rowForClient(db, r, period, sigDataUri) {
+  const dataUri = sigDataUri !== undefined ? sigDataUri : (() => {
+    const sig = signatureImage(db);
+    return sig ? 'data:' + sig.mime + ';base64,' + sig.content.toString('base64') : null;
+  })();
   return Object.assign({}, r, {
     attachments: attMeta(db, r.id),
     preview_subject: renderTokens(r.subject, period),
-    preview_html: bodyToHtml(renderTokens(r.body, period), r.signature),
+    preview_html: bodyToHtml(renderTokens(r.body, period), r.signature, dataUri),
     period,
   });
 }
@@ -272,8 +319,10 @@ async function sendOne(ctx, def, period, trigger, who, opts) {
   const to = [def.to_addr];
   const cc = String(def.cc || '').split(',').map((s) => s.trim()).filter(Boolean);
   const subject = renderTokens(def.subject, period);
-  const html = bodyToHtml(renderTokens(def.body, period), def.signature);
+  const sig = signatureImage(db);
+  const html = bodyToHtml(renderTokens(def.body, period), def.signature, sig ? 'cid:' + SIG_CID : null);
   const attachments = attFull(db, def.id).map((a) => ({ filename: a.filename, mime: a.mime, content: a.content }));
+  if (sig) attachments.push({ filename: sig.filename, mime: sig.mime, content: sig.content, cid: SIG_CID });
   let res;
   try {
     if ((def.transport || 'graph') === 'graph') res = await graphSendMail(def.mailbox || 'jyun@banyanres.com', { to, cc, subject, html, attachments });
@@ -326,11 +375,14 @@ function registerAutoEmailRoutes(app, ctx) {
   app.get('/api/admin/auto-emails', auth, requireRole(...BOTH), (req, res) => {
     try {
       const period = currentPeriod();
-      const rows = listEmails(db).map((r) => Object.assign(rowForClient(db, r, period), { last_send: lastSend(db, r.id) }));
+      const sig = signatureImage(db);
+      const sigDataUri = sig ? 'data:' + sig.mime + ';base64,' + sig.content.toString('base64') : null;
+      const rows = listEmails(db).map((r) => Object.assign(rowForClient(db, r, period, sigDataUri), { last_send: lastSend(db, r.id) }));
       res.json({
         emails: rows, period, today: pacificNow(),
         graph_configured: graphConfigured(),
         resend_configured: !!(ctx.getResendKey && ctx.getResendKey()),
+        signature: sig ? { present: true, source: sig.source, filename: sig.filename, data_uri: sigDataUri } : { present: false },
       });
     } catch (e) { res.status(400).json({ error: e.message }); }
   });
@@ -454,6 +506,30 @@ function registerAutoEmailRoutes(app, ctx) {
       const out = transport === 'graph' ? await graphSendMail(mailbox, msg) : await resendSend(ctx, 'CloudLedger', msg);
       if (!out.ok) return res.status(400).json({ error: out.reason });
       res.json({ ok: true, to, transport, mailbox: transport === 'graph' ? mailbox : undefined });
+    } catch (e) { res.status(400).json({ error: e.message }); }
+  });
+
+  // Email signature image (shared across all automatic emails).
+  app.post('/api/admin/auto-emails/signature', auth, requireRole('Admin'), memUpload.single('file'), (req, res) => {
+    try {
+      const f = req.file;
+      if (!f) return res.status(400).json({ error: 'No file uploaded' });
+      if (!/^image\//.test(f.mimetype || '')) return res.status(400).json({ error: 'Signature must be an image file' });
+      db.prepare(`INSERT INTO auto_email_config (id, sig_filename, sig_mime, sig_image, updated_by, updated_at)
+          VALUES (1, ?, ?, ?, ?, datetime('now'))
+          ON CONFLICT(id) DO UPDATE SET sig_filename=excluded.sig_filename, sig_mime=excluded.sig_mime, sig_image=excluded.sig_image, updated_by=excluded.updated_by, updated_at=datetime('now')`)
+        .run(f.originalname, f.mimetype, f.buffer, who(req));
+      const sig = signatureImage(db);
+      res.json({ ok: true, signature: { present: true, source: sig.source, filename: sig.filename, data_uri: 'data:' + sig.mime + ';base64,' + sig.content.toString('base64') } });
+    } catch (e) { res.status(400).json({ error: e.message }); }
+  });
+
+  // Remove the uploaded signature (revert to the built-in default, if any).
+  app.delete('/api/admin/auto-emails/signature', auth, requireRole('Admin'), (req, res) => {
+    try {
+      db.prepare('DELETE FROM auto_email_config WHERE id = 1').run();
+      const sig = signatureImage(db);
+      res.json({ ok: true, signature: sig ? { present: true, source: sig.source, filename: sig.filename, data_uri: 'data:' + sig.mime + ';base64,' + sig.content.toString('base64') } : { present: false } });
     } catch (e) { res.status(400).json({ error: e.message }); }
   });
 
