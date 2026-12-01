@@ -751,7 +751,7 @@ function ResetPasswordScreen({token}){
 // Administration items that generate documents. Each gets a folder icon in the
 // flyout (left of the drag handle) opening the folder of documents it has saved.
 // The id here is also the server-side tool key (see server/admindocs.js).
-const DOC_FOLDER_TOOLS = new Set(['assignment', 'usc_capital', 'muha_invoice', 'am_fee',
+const DOC_FOLDER_TOOLS = new Set(['assignment', 'usc_capital', 'muha_invoice', 'auto_emails', 'am_fee',
   'compliance_certs', 'time_allocation', 'letterhead', 'dissolution', 'bank_account_app']);
 function NavFlyout({catKey,catLabel,items,pos,page,canReorder,onPick,onClose,onReorder,onOpenFolder}){
   const ids=items.map(i=>i.id);

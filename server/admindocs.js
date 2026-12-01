@@ -21,7 +21,7 @@ const path = require('path');
 const multer = require('multer');
 const memUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 60 * 1024 * 1024 } });
 
-const TOOL_KEYS = ['assignment', 'usc_capital', 'muha_invoice', 'am_fee',
+const TOOL_KEYS = ['assignment', 'usc_capital', 'muha_invoice', 'auto_emails', 'am_fee',
   'compliance_certs', 'time_allocation', 'letterhead', 'dissolution', 'bank_account_app'];
 // Generate/download route(s) whose file output is filed into each tool's folder.
 // originalUrl is matched (query strings and path params are fine).
