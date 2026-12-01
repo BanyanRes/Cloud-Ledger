@@ -7370,11 +7370,6 @@ function AutoEmails({user}){
       setMsg('Send all: '+okN+' sent'+(failN?(', '+failN+' failed'):'')+'.');await load();
     }catch(e){setErr(e.message);}finally{setBusy('');}
   };
-  const selftest=async()=>{
-    setBusy('test');setErr('');setMsg('');
-    try{const r=await api.selfTestAutoEmail('jyun@banyanres.com','graph','jyun@banyanres.com');setMsg('Test email sent to '+r.to+' via '+r.transport+'. Check your inbox / Sent Items.');}
-    catch(e){setErr(e.message);}finally{setBusy('');}
-  };
   const upAtt=async(em,files)=>{
     if(!files||!files.length)return;
     setBusy('att'+em.id);setErr('');try{await api.uploadAutoEmailAttachments(em.id,files);await load();}catch(e){setErr(e.message);}finally{setBusy('');}
@@ -7419,7 +7414,6 @@ function AutoEmails({user}){
         <div style={S.sub}>Recurring emails sent automatically on a set day each month. Current period: <b>{data.period}</b>.</div>
       </div>
       {isAdmin&&<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-        <button style={S.btnS} disabled={busy==='test'} onClick={selftest}>{busy==='test'?'Testing…':'Send test to me'}</button>
         <button style={S.btnS} onClick={startNew}>+ New email</button>
         <button style={{...S.btnP,opacity:busy==='sendall'?0.6:1}} disabled={busy==='sendall'} onClick={sendAll}>{busy==='sendall'?'Sending…':'Send all now'}</button>
       </div>}
