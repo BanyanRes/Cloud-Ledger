@@ -11898,6 +11898,18 @@ require('./amfee').registerAmFeeRoutes(app, {
   getFromEmail: () => (process.env.AR_FROM_EMAIL || RESET_FROM_EMAIL),
 });
 
+// ═══ Administration: Automatic Emails (recurring monthly emails) ═══
+// Scheduled monthly emails (e.g. the 17 North cash-excess request on the 1st).
+// Sends via Microsoft Graph (jyun@banyanres.com) or Resend; in-process
+// scheduler; per-(email,month) send log prevents duplicates. See server/autoemails.js.
+require('./autoemails').registerAutoEmailRoutes(app, {
+  db,
+  auth,
+  requireRole,
+  getResendKey: () => RESEND_API_KEY,
+  getFromEmail: () => (process.env.AR_FROM_EMAIL || RESET_FROM_EMAIL),
+});
+
 // ═══ Administration: Compliance Certificates (quarterly lender packages) ═══
 // Enter a quarter-end date -> rebuilds the Skye Canyon, South Mountain/Orchards,
 // Silo Ridge (JPM + Wells Fargo) and Midco I packages from SharePoint into

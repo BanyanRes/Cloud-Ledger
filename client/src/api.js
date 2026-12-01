@@ -217,6 +217,18 @@ export const api = {
   saveMuhaInvoiceConfig: (cfg) => request('/admin/muha-invoice/config', { method: 'PUT', body: cfg }),
   sendMuhaInvoice: (no, force) => request('/admin/muha-invoice/' + encodeURIComponent(no) + '/send', { method: 'POST', body: { force: !!force } }),
   skipMuhaInvoice: (no, skip) => request('/admin/muha-invoice/' + encodeURIComponent(no) + '/skip', { method: 'POST', body: { skip: !!skip } }),
+  // Administration: Automatic Emails (recurring monthly emails)
+  getAutoEmails: () => request('/admin/auto-emails'),
+  createAutoEmail: (def) => request('/admin/auto-emails', { method: 'POST', body: def }),
+  updateAutoEmail: (id, def) => request('/admin/auto-emails/' + id, { method: 'PUT', body: def }),
+  setAutoEmailEnabled: (id, enabled) => request('/admin/auto-emails/' + id + '/enabled', { method: 'POST', body: { enabled: !!enabled } }),
+  deleteAutoEmail: (id) => request('/admin/auto-emails/' + id, { method: 'DELETE' }),
+  sendAutoEmail: (id, force) => request('/admin/auto-emails/' + id + '/send', { method: 'POST', body: { force: !!force } }),
+  sendAllAutoEmails: () => request('/admin/auto-emails/send-all', { method: 'POST', body: {} }),
+  selfTestAutoEmail: (to, transport, mailbox) => request('/admin/auto-emails/selftest', { method: 'POST', body: { to, transport, mailbox } }),
+  uploadAutoEmailAttachments: (id, fileList) => { const fd = new FormData(); for (const f of fileList) fd.append('files', f); return request('/admin/auto-emails/' + id + '/attachments', { method: 'POST', body: fd }); },
+  deleteAutoEmailAttachment: (id, aid) => request('/admin/auto-emails/' + id + '/attachments/' + aid, { method: 'DELETE' }),
+  autoEmailAttachmentUrl: (id, aid) => API_BASE + '/admin/auto-emails/' + id + '/attachments/' + aid,
   // Administration: AM Fee Invoices (Banyan Residential asset-management fees)
   // Administration: Compliance Certificates (quarterly lender reporting packages)
   getComplianceCerts: () => request('/admin/compliance-certs'),

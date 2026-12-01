@@ -1247,6 +1247,7 @@ export default function App(){
       {id:'assignment',label:'Assignment of Interest',icon:'📝',section:'administration'},
       {id:'usc_capital',label:'USC Capital Statements',icon:'📄',section:'administration'},
       {id:'muha_invoice',label:'Muha Invoice',icon:'🧾',section:'administration'},
+      {id:'auto_emails',label:'Automatic Emails',icon:'📧',section:'administration'},
       {id:'am_fee',label:'AM Fee Invoices',icon:'🧾',section:'administration'},{id:'compliance_certs',label:'Compliance Certificates',icon:'📑',section:'administration'},
       {id:'time_allocation',label:'Time Allocation',icon:'⏱️',section:'administration'},
       {id:'letterhead',label:'Letterhead',icon:'📄',section:'administration'},
@@ -1332,6 +1333,7 @@ export default function App(){
         {page==='assignment'&&canAccess('administration')&&<AssignmentPage entities={entities} user={user} key={'asg-'+rk}/>}
         {page==='usc_capital'&&canAccess('administration')&&<UscCapitalStatements user={user} key={'usc-'+rk}/>}
         {page==='muha_invoice'&&canAccess('administration')&&<MuhaInvoice user={user} key={'muha-'+rk}/>}
+        {page==='auto_emails'&&canAccess('administration')&&<AutoEmails user={user} key={'ae-'+rk}/>}
         {page==='am_fee'&&canAccess('administration')&&<AmFeeInvoices user={user} key={'amfee-'+rk}/>}
         {page==='compliance_certs'&&canAccess('administration')&&<ComplianceCertificates user={user} key={'cc-'+rk}/>}
         {page==='time_allocation'&&canAccess('administration')&&<TimeAllocation user={user} key={'ta-'+rk}/>}
@@ -7320,6 +7322,159 @@ function AmFeeInvoices({user}){
   </div>);
 }
 // ═══ Administration: Muha Invoice — semi-monthly contractor invoices, auto-emailed to Bill.com ═══
+function AutoEmails({user}){
+  const[data,setData]=useState(null);
+  const[err,setErr]=useState('');
+  const[msg,setMsg]=useState('');
+  const[busy,setBusy]=useState('');
+  const[editId,setEditId]=useState(null); // id being edited, or 'new'
+  const[form,setForm]=useState(null);
+  const isAdmin=user&&user.role==='Admin';
+  const blank={name:'',to_addr:'',cc:'',subject:'',body:'Hi ,\n\n\n\nThanks.',signature:'Jimmy Yun\nChief Accounting Officer\nBanyan Residential, LLC\nM: 714.321.6021\n2381 Rosecrans Ave Suite 425, El Segundo, CA 90245',send_day:1,transport:'graph',mailbox:'jyun@banyanres.com',from_name:'Jimmy Yun',enabled:1};
+  const load=async()=>{try{const d=await api.getAutoEmails();setData(d);}catch(e){setErr(e.message);}};
+  useEffect(()=>{load();},[]);
+
+  const startEdit=(em)=>{setEditId(em.id);setForm({...em});setErr('');setMsg('');};
+  const startNew=()=>{setEditId('new');setForm({...blank});setErr('');setMsg('');};
+  const cancelEdit=()=>{setEditId(null);setForm(null);};
+  const sentThisPeriod=(em)=>em.last_send&&em.last_send.period===data.period&&em.last_send.status==='sent';
+  const fmtSize=(n)=>{n=Number(n)||0;if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';return (n/1048576).toFixed(1)+' MB';};
+
+  const save=async()=>{
+    setBusy('save');setErr('');setMsg('');
+    try{
+      if(editId==='new'){await api.createAutoEmail(form);setMsg('Email created.');}
+      else{await api.updateAutoEmail(editId,form);setMsg('Email saved.');}
+      cancelEdit();await load();
+    }catch(e){setErr(e.message);}finally{setBusy('');}
+  };
+  const toggleEnabled=async(em)=>{setBusy('en'+em.id);setErr('');try{await api.setAutoEmailEnabled(em.id,!em.enabled);await load();}catch(e){setErr(e.message);}finally{setBusy('');}};
+  const del=async(em)=>{
+    if(!window.confirm('Remove "'+em.name+'" from Automatic Emails? It will no longer be sent.'))return;
+    setBusy('del'+em.id);setErr('');try{await api.deleteAutoEmail(em.id);await load();}catch(e){setErr(e.message);}finally{setBusy('');}
+  };
+  const send=async(em)=>{
+    const already=sentThisPeriod(em);
+    if(!window.confirm((already?'Re-send':'Send')+' "'+em.name+'" to '+em.to_addr+(em.cc?(' (cc '+em.cc+')'):'')+' now?'))return;
+    setBusy('send'+em.id);setErr('');setMsg('');
+    try{await api.sendAutoEmail(em.id,already);setMsg('Sent "'+em.name+'" to '+em.to_addr+'.');await load();}
+    catch(e){setErr(e.message);}finally{setBusy('');}
+  };
+  const sendAll=async()=>{
+    const pending=data.emails.filter(e=>e.enabled&&!sentThisPeriod(e));
+    if(!pending.length){setMsg('Nothing to send — all enabled emails already went out this month.');return;}
+    if(!window.confirm('Send all '+pending.length+' enabled email(s) for '+data.period+' now?\n\n'+pending.map(e=>'• '+e.name+' → '+e.to_addr).join('\n')))return;
+    setBusy('sendall');setErr('');setMsg('');
+    try{const r=await api.sendAllAutoEmails();
+      const okN=r.results.filter(x=>x.ok).length,failN=r.results.filter(x=>x.ok===false).length;
+      setMsg('Send all: '+okN+' sent'+(failN?(', '+failN+' failed'):'')+'.');await load();
+    }catch(e){setErr(e.message);}finally{setBusy('');}
+  };
+  const selftest=async()=>{
+    setBusy('test');setErr('');setMsg('');
+    try{const r=await api.selfTestAutoEmail('jyun@banyanres.com','graph','jyun@banyanres.com');setMsg('Test email sent to '+r.to+' via '+r.transport+'. Check your inbox / Sent Items.');}
+    catch(e){setErr(e.message);}finally{setBusy('');}
+  };
+  const upAtt=async(em,files)=>{
+    if(!files||!files.length)return;
+    setBusy('att'+em.id);setErr('');try{await api.uploadAutoEmailAttachments(em.id,files);await load();}catch(e){setErr(e.message);}finally{setBusy('');}
+  };
+  const delAtt=async(em,a)=>{setBusy('att'+em.id+'-'+a.id);setErr('');try{await api.deleteAutoEmailAttachment(em.id,a.id);await load();}catch(e){setErr(e.message);}finally{setBusy('');}};
+
+  function renderForm(){
+    const f=form;const set=(k,v)=>setForm({...f,[k]:v});
+    return (<div style={{...S.card,marginBottom:14,border:'2px solid '+T.accent}}>
+      <div style={{fontSize:15,fontWeight:700,color:T.textBright,marginBottom:10}}>{editId==='new'?'New automatic email':'Edit email'}</div>
+      <div style={{display:'flex',gap:12,flexWrap:'wrap'}}>
+        <div style={{flex:'1 1 240px'}}><label style={S.label}>Name</label><input style={S.input} value={f.name} onChange={e=>set('name',e.target.value)} /></div>
+        <div style={{width:120}}><label style={S.label}>Send day</label><input type="number" min="1" max="28" style={S.input} value={f.send_day} onChange={e=>set('send_day',Number(e.target.value))} /></div>
+        <div style={{width:150}}><label style={S.label}>Auto-send</label><select style={S.select} value={f.enabled?1:0} onChange={e=>set('enabled',Number(e.target.value))}><option value={1}>On</option><option value={0}>Off</option></select></div>
+      </div>
+      <div style={{display:'flex',gap:12,flexWrap:'wrap',marginTop:10}}>
+        <div style={{flex:'1 1 240px'}}><label style={S.label}>To</label><input style={S.input} value={f.to_addr} onChange={e=>set('to_addr',e.target.value)} /></div>
+        <div style={{flex:'1 1 240px'}}><label style={S.label}>CC (comma-separated)</label><input style={S.input} value={f.cc||''} onChange={e=>set('cc',e.target.value)} /></div>
+      </div>
+      <div style={{display:'flex',gap:12,flexWrap:'wrap',marginTop:10}}>
+        <div style={{width:200}}><label style={S.label}>Transport</label><select style={S.select} value={f.transport} onChange={e=>set('transport',e.target.value)}><option value="graph">Graph (banyanres.com)</option><option value="resend">Resend</option></select></div>
+        <div style={{flex:'1 1 240px'}}><label style={S.label}>From mailbox (Graph)</label><input style={S.input} value={f.mailbox} onChange={e=>set('mailbox',e.target.value)} /></div>
+      </div>
+      <div style={{marginTop:10}}><label style={S.label}>Subject</label><input style={S.input} value={f.subject} onChange={e=>set('subject',e.target.value)} /></div>
+      <div style={{marginTop:10}}><label style={S.label}>Body</label><textarea style={{...S.input,minHeight:120,fontFamily:'inherit'}} value={f.body} onChange={e=>set('body',e.target.value)} /></div>
+      <div style={{marginTop:6,fontSize:11,color:T.textMuted}}>Tokens: {'{PREV_MONTH}'} = prior month (e.g. Nov) · {'{MONTH}'} / {'{MONTH_NUM}'} = this month · {'{MONTH_LONG}'} · {'{YEAR}'}</div>
+      <div style={{marginTop:10}}><label style={S.label}>Signature</label><textarea style={{...S.input,minHeight:90,fontFamily:'inherit'}} value={f.signature||''} onChange={e=>set('signature',e.target.value)} /></div>
+      <div style={{display:'flex',gap:8,marginTop:12}}>
+        <button style={{...S.btnP,opacity:busy==='save'?0.6:1}} disabled={busy==='save'} onClick={save}>{busy==='save'?'Saving…':'Save'}</button>
+        <button style={S.btnS} onClick={cancelEdit}>Cancel</button>
+      </div>
+    </div>);
+  }
+
+  if(!data)return(<div><div style={S.h1}>Automatic Emails</div>{err?<div style={S.err}>{err}</div>:<div style={S.sub}>Loading…</div>}</div>);
+  const STAT={sent:['Sent','#166534','#dcfce7'],failed:['Failed','#991b1b','#fee2e2'],sending:['Sending','#1e40af','#dbeafe']};
+
+  return (<div>
+    <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',flexWrap:'wrap',gap:10}}>
+      <div>
+        <div style={S.h1}>Automatic Emails</div>
+        <div style={S.sub}>Recurring emails sent automatically on a set day each month. Current period: <b>{data.period}</b>.</div>
+      </div>
+      {isAdmin&&<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+        <button style={S.btnS} disabled={busy==='test'} onClick={selftest}>{busy==='test'?'Testing…':'Send test to me'}</button>
+        <button style={S.btnS} onClick={startNew}>+ New email</button>
+        <button style={{...S.btnP,opacity:busy==='sendall'?0.6:1}} disabled={busy==='sendall'} onClick={sendAll}>{busy==='sendall'?'Sending…':'Send all now'}</button>
+      </div>}
+    </div>
+
+    {!data.graph_configured&&<div style={{...S.err,marginBottom:12}}>Microsoft Graph is not configured on the server — Graph (banyanres.com) sending is unavailable.</div>}
+    {err&&<div style={{...S.err,marginBottom:12,fontSize:13}}>{err}</div>}
+    {msg&&<div style={{marginBottom:12,padding:'8px 12px',background:'#dcfce7',color:'#166534',borderRadius:6,fontSize:13}}>{msg}</div>}
+
+    {editId==='new'&&form&&renderForm()}
+
+    {data.emails.length===0&&editId!=='new'&&<div style={{...S.card,color:T.textMuted,fontSize:13}}>No automatic emails yet. Click “+ New email” to add one.</div>}
+
+    {data.emails.map(em=> (editId===em.id&&form) ? <div key={em.id}>{renderForm()}</div> : (
+      <div key={em.id} style={{...S.card,marginBottom:14}}>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',flexWrap:'wrap',gap:8}}>
+          <div>
+            <div style={{fontSize:15,fontWeight:700,color:T.textBright}}>{em.name} {em.enabled?<span style={{...S.badge,marginLeft:6}}>Auto · day {em.send_day}</span>:<span style={{...S.badge,background:'#e2e8f0',color:'#475569',marginLeft:6}}>Auto off</span>}</div>
+            <div style={{fontSize:12,color:T.textMuted,marginTop:3}}>To <b>{em.to_addr}</b>{em.cc?<> · cc {em.cc}</>:null} · via {em.transport==='graph'?('Graph ('+em.mailbox+')'):'Resend'}</div>
+          </div>
+          {isAdmin&&<div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+            <button style={{...S.btnS,padding:'6px 12px'}} onClick={()=>toggleEnabled(em)} disabled={busy==='en'+em.id}>{em.enabled?'Disable':'Enable'}</button>
+            <button style={{...S.btnS,padding:'6px 12px'}} onClick={()=>startEdit(em)}>Edit</button>
+            <button style={S.btnD} onClick={()=>del(em)} disabled={busy==='del'+em.id}>Remove</button>
+          </div>}
+        </div>
+
+        <div style={{marginTop:12,border:'1px solid '+T.border,borderRadius:8,overflow:'hidden'}}>
+          <div style={{background:T.bgElevated,padding:'8px 12px',borderBottom:'1px solid '+T.border,fontSize:12,color:T.textMuted}}>
+            <b style={{color:T.text}}>Subject:</b> {em.preview_subject}
+          </div>
+          <div style={{padding:'12px 14px',background:'#fff'}} dangerouslySetInnerHTML={{__html:em.preview_html}} />
+          {em.attachments&&em.attachments.length>0&&<div style={{padding:'8px 14px',borderTop:'1px solid '+T.borderLight,background:'#fafafa',display:'flex',flexWrap:'wrap',gap:8}}>
+            {em.attachments.map(a=>(<span key={a.id} style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:12,background:'#fff',border:'1px solid '+T.border,borderRadius:6,padding:'4px 8px'}}>
+              📎 <a href={api.autoEmailAttachmentUrl(em.id,a.id)} style={{color:T.accent,textDecoration:'none'}} target="_blank" rel="noreferrer">{a.filename}</a>
+              <span style={{color:T.textMuted}}>({fmtSize(a.size)})</span>
+              {isAdmin&&<button style={{...S.btnGhost,color:T.red,padding:'0 2px'}} onClick={()=>delAtt(em,a)} disabled={busy==='att'+em.id+'-'+a.id}>✕</button>}
+            </span>))}
+          </div>}
+        </div>
+
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:8,marginTop:10}}>
+          <div style={{fontSize:12,color:T.textMuted}}>
+            {em.last_send ? (()=>{const st=STAT[em.last_send.status]||['',T.textMuted,'#eee'];return <span><span style={{display:'inline-block',padding:'2px 8px',borderRadius:12,fontSize:11,fontWeight:600,color:st[1],background:st[2]}}>{st[0]||em.last_send.status}</span> {em.last_send.period}{em.last_send.sent_at?(' · '+String(em.last_send.sent_at).replace('T',' ').slice(0,16)+' UTC'):''}{em.last_send.error?(' · '+em.last_send.error):''}</span>;})() : <span>Never sent</span>}
+          </div>
+          {isAdmin&&<div style={{display:'flex',gap:8,alignItems:'center'}}>
+            <label style={{...S.btnS,padding:'6px 12px',cursor:'pointer'}}>📎 Attach<input type="file" multiple style={{display:'none'}} onChange={e=>upAtt(em,e.target.files)} /></label>
+            <button style={{...S.btnP,padding:'7px 16px',opacity:busy==='send'+em.id?0.6:1}} disabled={busy==='send'+em.id} onClick={()=>send(em)}>{busy==='send'+em.id?'Sending…':(sentThisPeriod(em)?'Re-send':'Send')}</button>
+          </div>}
+        </div>
+      </div>
+    ))}
+  </div>);
+}
+
 function MuhaInvoice({user}){
   const[data,setData]=useState(null);
   const[err,setErr]=useState('');
