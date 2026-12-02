@@ -54,7 +54,14 @@ const XLSX = require('xlsx');
 const fs = require('fs');
 const path = require('path');
 
-const IC_TYPES = ['due_from', 'due_to', 'investment', 'contributed_capital'];
+const IC_TYPES = ['due_from', 'due_to', 'investment', 'contributed_capital',
+  'deferred_development_fee', 'deferred_acquisition_fee', 'distribution'];
+// The capital-side (equity) kinds a parent's Investment ties to, in total:
+//   Investment in X  ==  X's Contributed capital + Deferred development fee
+//                        + Deferred acquisition fee + Distribution
+// each carried natural-signed, so a distribution (a debit in equity) reduces
+// the total. Summed for the tie and also reported individually.
+const CAPITAL_EQUITY_TYPES = ['contributed_capital', 'deferred_development_fee', 'deferred_acquisition_fee', 'distribution'];
 const DEFAULT_TOLERANCE = 0.005;
 
 // ══════════════════════════════ Schema ══════════════════════════════
@@ -425,7 +432,7 @@ function looksIndividual(label) {
 
 // A parsed account is an individual investor's capital only on the capital side.
 function isIndividualInvestor(parsed) {
-  return !!parsed && parsed.ic_type === 'contributed_capital' && looksIndividual(parsed.label);
+  return !!parsed && CAPITAL_EQUITY_TYPES.includes(parsed.ic_type) && looksIndividual(parsed.label);
 }
 
 // -- People marked by hand --
@@ -461,6 +468,14 @@ function parseAccountName(name) {
   if ((m = s.match(/^due\s+(?:from|to)\s*\/\s*(?:from|to)\s+(.+)$/i))) return { ic_type: 'due_from', label: m[1] }; // combined "Due from/to X"
   if ((m = s.match(/^due\s+from\s+(.+)$/i)))                      return { ic_type: 'due_from', label: m[1] };
   if ((m = s.match(/^due\s+to\s+(.+)$/i)))                        return { ic_type: 'due_to', label: m[1] };
+  // Deferred/waived development fee booked as capital ("Contributed Capital - Deferred Development Fee") or on its own.
+  if ((m = s.match(/^contributed\s+capital\s*[-–—:]?\s*(?:deferred|waived)\s+development\s+fee\b\s*(.*)$/i)))
+                                                                return { ic_type: 'deferred_development_fee', label: (m[1] || '').trim() || 'Development Fee' };
+  if ((m = s.match(/^(?:deferred|waived)\s+development\s+fee\s*[-–—:]?\s*(.*)$/i)))
+                                                                return { ic_type: 'deferred_development_fee', label: (m[1] || '').trim() || 'Development Fee' };
+  if ((m = s.match(/^deferred\s+acquisition\s+fee\s*[-–—:]?\s*(.*)$/i)))
+                                                                return { ic_type: 'deferred_acquisition_fee', label: (m[1] || '').trim() || 'Acquisition Fee' };
+  if ((m = s.match(/^distributions?\s*[-–—:]\s*(.+)$/i)))          return { ic_type: 'distribution', label: m[1] };
   if ((m = s.match(/^contributed\s+capital\s*[-–—:]?\s*(.+)$/i))) return { ic_type: 'contributed_capital', label: m[1] };
   if ((m = s.match(/^investments?\s*(?:in|-|–|—|:)\s*(.+)$/i)))   return { ic_type: 'investment', label: m[1] };
   // CLRF's fund-level naming: "CLIP - Investment Purchase", "Silsbee - Investment Purchase"
@@ -1011,6 +1026,9 @@ const MIRROR_ACCOUNT = {
   due_to:              { ic_type: 'due_from',            type: 'Asset',     base: 18000, name: us => 'Due from ' + us },
   investment:          { ic_type: 'contributed_capital', type: 'Equity',    base: 30100, name: us => 'Contributed Capital - ' + us },
   contributed_capital: { ic_type: 'investment',          type: 'Asset',     base: 19000, name: us => 'Investment in ' + us },
+  deferred_development_fee: { ic_type: 'investment',      type: 'Asset',     base: 19000, name: us => 'Investment in ' + us },
+  deferred_acquisition_fee: { ic_type: 'investment',      type: 'Asset',     base: 19000, name: us => 'Investment in ' + us },
+  distribution:        { ic_type: 'investment',          type: 'Asset',     base: 19000, name: us => 'Investment in ' + us },
 };
 
 // Which of THEIR account kinds can answer OURS. Due accounts answer each
@@ -1022,8 +1040,13 @@ const MIRROR_ACCOUNT = {
 const COMPAT_ANSWER = {
   due_from: ['due_from', 'due_to'],
   due_to: ['due_from', 'due_to'],
-  investment: ['contributed_capital'],
+  // A parent's Investment is answered by the SUM of the child's four capital
+  // kinds; each capital kind is answered only by the Investment.
+  investment: CAPITAL_EQUITY_TYPES,
   contributed_capital: ['investment'],
+  deferred_development_fee: ['investment'],
+  deferred_acquisition_fee: ['investment'],
+  distribution: ['investment'],
 };
 
 // Draft the account the counterparty is missing. The name mirrors ours — our
@@ -1240,7 +1263,7 @@ function listUnmappedAccounts(db, entityId, { computeBalances, as_of }) {
     const ourRow = balByCode.get(String(row.account_code));
     const ourSigned = receivableSigned(ourRow);
     const ourBal = ourRow ? (Number(ourRow.balance) || 0) : 0;
-    const capital = row.ic_type === 'investment' || row.ic_type === 'contributed_capital';
+    const capital = row.ic_type === 'investment' || CAPITAL_EQUITY_TYPES.includes(row.ic_type);
     const mir = MIRROR_ACCOUNT[row.ic_type];
     let best = null;
     for (const b of tb.lines) {
@@ -1293,7 +1316,7 @@ function listUnmappedAccounts(db, entityId, { computeBalances, as_of }) {
       row.reason = 'answered from the uploaded TB as of ' + nodeTb.as_of;
       continue;
     }
-    if (row.ic_type === 'contributed_capital' && row.counterparty_entity_id == null && !row.individual) {
+    if (CAPITAL_EQUITY_TYPES.includes(row.ic_type) && row.counterparty_entity_id == null && !row.individual) {
       row.investor_capital = true;
       continue;
     }
@@ -1312,7 +1335,7 @@ function listUnmappedAccounts(db, entityId, { computeBalances, as_of }) {
     const ourRow = balByCode.get(String(row.account_code));
     const ourSigned = receivableSigned(ourRow);
     const ourBal = ourRow ? (Number(ourRow.balance) || 0) : 0;
-    const capital = row.ic_type === 'investment' || row.ic_type === 'contributed_capital';
+    const capital = row.ic_type === 'investment' || CAPITAL_EQUITY_TYPES.includes(row.ic_type);
     // Capital and investment agree in EQUAL terms — a parent's investment
     // asset should equal the child's contributed-capital equity — so their gap
     // is a plain difference, not the receivable-signed sum the due accounts use.
@@ -1443,7 +1466,10 @@ function pinnedLeg(balances, entityId, code, types) {
   const amount = Number(row.balance) || 0;
   let ic_type;
   if (row.type === 'Liability') ic_type = 'due_to';
-  else if (row.type === 'Equity') ic_type = 'contributed_capital';
+  else if (row.type === 'Equity') {
+    const p = parseAccountName(row.name);
+    ic_type = (p && CAPITAL_EQUITY_TYPES.includes(p.ic_type)) ? p.ic_type : 'contributed_capital';
+  }
   else if (row.type === 'Asset') ic_type = types.includes('investment') ? 'investment' : 'due_from';
   else return null;
   if (!types.includes(ic_type)) return null;
@@ -1588,14 +1614,21 @@ function reconcileForEntity(db, entityId, opts) {
   }).sort((a, b) => Math.abs(b.difference) - Math.abs(a.difference) || Math.abs(b.our_net) - Math.abs(a.our_net));
 
   // ── Investment / Contributed capital ──
-  const invGroups = build(['investment', 'contributed_capital']);
+  // A parent's Investment in a child ties to the SUM of the child's four
+  // capital kinds (contributed capital, deferred development fee, deferred
+  // acquisition fee and distribution), each natural-signed so a distribution
+  // reduces the total. The four are summed for the tie and also returned
+  // individually (our_cap / their_cap) so the page and export can show each.
+  const invGroups = build(['investment', ...CAPITAL_EQUITY_TYPES]);
   const sum = (legs, t) => legs.filter(l => l.ic_type === t).reduce((s, l) => s + l.amount, 0);
+  const capBreak = (legs) => { const o = {}; for (const t of CAPITAL_EQUITY_TYPES) o[t] = round2(sum(legs, t)); return o; };
+  const capTotal = (legs) => CAPITAL_EQUITY_TYPES.reduce((s, t) => s + sum(legs, t), 0);
   const investment = invGroups.map(g => {
     const our_investment = sum(g.our_legs, 'investment');
-    const our_capital = sum(g.our_legs, 'contributed_capital');
     const their_investment = sum(g.their_legs, 'investment');
-    const their_capital = sum(g.their_legs, 'contributed_capital');
-    // Our investment in them answers to their capital from us, and vice versa.
+    const our_capital = capTotal(g.our_legs);
+    const their_capital = capTotal(g.their_legs);
+    // Our investment in them answers to the SUM of their capital kinds, and vice versa.
     const inv_difference = our_investment - their_capital;
     const cap_difference = our_capital - their_investment;
     const hasInv = Math.abs(our_investment) >= tol || Math.abs(their_capital) >= tol;
@@ -1612,6 +1645,7 @@ function reconcileForEntity(db, entityId, opts) {
       ...g,
       our_investment: round2(our_investment), our_capital: round2(our_capital),
       their_investment: round2(their_investment), their_capital: round2(their_capital),
+      our_cap: capBreak(g.our_legs), their_cap: capBreak(g.their_legs),
       inv_difference: round2(inv_difference), cap_difference: round2(cap_difference),
       difference: round2(difference), status,
     };
@@ -1646,7 +1680,7 @@ function reconcileForEntity(db, entityId, opts) {
       if (!p || !types.includes(p.ic_type)) return false;
       // A shell entity's contributed capital is the fund's money passing
       // through, not something a counterparty ledger here states back.
-      if (shell && p.ic_type === 'contributed_capital') return false;
+      if (shell && CAPITAL_EQUITY_TYPES.includes(p.ic_type)) return false;
       if (isIndividualInvestor(p) || isMarkedPerson(people, p.label)) return false;
       return Math.abs(amountsFor(balances, eid, a.code)) >= tol;
     })
@@ -1702,9 +1736,9 @@ function reconcileForEntity(db, entityId, opts) {
     .sort((x, y) => Math.abs(y.amount) - Math.abs(x.amount));
 
   const dueUnmapped = unmappedFor(['due_from', 'due_to']);
-  const invUnmapped = unmappedFor(['investment', 'contributed_capital']);
+  const invUnmapped = unmappedFor(['investment', ...CAPITAL_EQUITY_TYPES]);
   const dueExternal = excludedFor(['due_from', 'due_to']);
-  const invExternal = excludedFor(['investment', 'contributed_capital']);
+  const invExternal = excludedFor(['investment', ...CAPITAL_EQUITY_TYPES]);
 
 
   return {

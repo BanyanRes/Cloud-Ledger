@@ -12731,11 +12731,11 @@ function reconScopeData(scope, asOf) {
       invToward.set(E.id + '>' + g.counterparty_entity_id, round2(g.our_investment || 0));
       capToward.set(E.id + '>' + g.counterparty_entity_id, round2(g.our_capital || 0));
       const invLegs = (g.our_legs || []).filter(l => l.ic_type === 'investment');
-      const capLegs = (g.our_legs || []).filter(l => l.ic_type === 'contributed_capital');
+      const CAP_CATS = [['contributed_capital', 'Contributed capital'], ['deferred_development_fee', 'Deferred development fee'], ['deferred_acquisition_fee', 'Deferred acquisition fee'], ['distribution', 'Distribution']];
       const d = [];
       if (g.our_investment) d.push({ side: 'our', ref: codes(invLegs) || 'inv', desc: 'Investment', amt: round2(g.our_investment) });
-      if (g.their_capital) d.push({ side: 'their', ref: '', desc: 'Contributed capital', amt: round2(-g.their_capital) });
-      if (g.our_capital) d.push({ side: 'our', ref: codes(capLegs) || 'cap', desc: 'Contributed capital', amt: round2(g.our_capital) });
+      for (const [t, lbl] of CAP_CATS) { const v = g.their_cap ? g.their_cap[t] : 0; if (v) d.push({ side: 'their', ref: '', desc: lbl, amt: round2(-v) }); }
+      for (const [t, lbl] of CAP_CATS) { const legs = (g.our_legs || []).filter(l => l.ic_type === t); const v = g.our_cap ? g.our_cap[t] : 0; if (v) d.push({ side: 'our', ref: codes(legs) || 'cap', desc: lbl, amt: round2(v) }); }
       if (g.their_investment) d.push({ side: 'their', ref: '', desc: 'Investment', amt: round2(-g.their_investment) });
       inv.push({
         entity: E.name, cp: nameOf[g.counterparty_entity_id] || g.counterparty_name || '(external)',
@@ -13047,8 +13047,8 @@ app.get('/api/intercompany/cla-recon-package.xlsx', auth, requireRole('Admin', '
       { header: 'Entity', key: 'e', width: 30 },
       { header: 'Counterparty', key: 'cp', width: 30 },
       { header: 'Our investment', key: 'oi', width: 16, style: { numFmt: MONEY } },
-      { header: 'Their contributed cap', key: 'tc', width: 18, style: { numFmt: MONEY } },
-      { header: 'Our contributed cap', key: 'oc', width: 18, style: { numFmt: MONEY } },
+      { header: 'Their capital (4-cat total)', key: 'tc', width: 24, style: { numFmt: MONEY } },
+      { header: 'Our capital (4-cat total)', key: 'oc', width: 24, style: { numFmt: MONEY } },
       { header: 'Their investment', key: 'ti', width: 16, style: { numFmt: MONEY } },
       { header: 'Difference', key: 'd', width: 16, style: { numFmt: MONEY } },
       { header: 'Status', key: 's', width: 12, style: CTR },

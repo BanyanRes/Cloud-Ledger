@@ -9504,7 +9504,7 @@ function UserManagement({currentUser}){
 // selected group is tagged "no elim" and never eliminated. It is shown in its
 // own panel so the amount is visible rather than quietly netted away.
 
-const IC_TYPE_LABEL={due_from:'Due from',due_to:'Due to',investment:'Investment',contributed_capital:'Contributed capital'};
+const IC_TYPE_LABEL={due_from:'Due from',due_to:'Due to',investment:'Investment',contributed_capital:'Contributed capital',deferred_development_fee:'Deferred development fee',deferred_acquisition_fee:'Deferred acquisition fee',distribution:'Distribution'};
 
 function IcBadge({kind,children}){
   const C={ok:[T.green,T.greenDim],warn:[T.orange,T.orangeDim],bad:[T.red,T.redDim],info:[T.accent,T.accentDim],mute:[T.textMuted,T.bgElevated]}[kind]||[T.textMuted,T.bgElevated];
