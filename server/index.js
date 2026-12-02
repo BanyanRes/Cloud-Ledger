@@ -355,6 +355,19 @@ db.exec(`
     FOREIGN KEY (entity_id) REFERENCES entities(id)
   );
   CREATE INDEX IF NOT EXISTS idx_bcps_entity ON billcom_project_skip(entity_id);
+  -- CL projects that must NOT be auto-pushed to Bill.com as Departments (rollup /
+  -- pseudo / entity-level projects, or any a user chooses to exclude). The sync's
+  -- project auto-push and the manual "unmapped" push both skip these.
+  CREATE TABLE IF NOT EXISTS billcom_project_push_skip (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_id INTEGER NOT NULL,
+    cl_project_id INTEGER NOT NULL,
+    created_by TEXT,
+    created_at TEXT,
+    UNIQUE(entity_id, cl_project_id),
+    FOREIGN KEY (entity_id) REFERENCES entities(id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_bcpps_entity ON billcom_project_push_skip(entity_id);
   CREATE TABLE IF NOT EXISTS billcom_sync_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     entity_id INTEGER NOT NULL,
@@ -7661,6 +7674,21 @@ async function pushProjectsToBillcom({ entityId, rows, session, devKey, baseUrl 
   return out;
 }
 
+// Unmapped CL projects eligible for auto-push to Bill.com as Departments: not
+// already mapped, not in the per-entity push-skip list, and not an obvious
+// rollup/pseudo project. Shared by the sync's project auto-push and the manual
+// 'unmapped' push so both exclude the same set.
+function getUnmappedPushableProjects(entityId) {
+  return db.prepare(
+    "SELECT id, code, name FROM dim_projects WHERE entity_id = ?" +
+    " AND id NOT IN (SELECT cl_project_id FROM billcom_project_map WHERE entity_id = ?)" +
+    " AND id NOT IN (SELECT cl_project_id FROM billcom_project_push_skip WHERE entity_id = ?)" +
+    " AND LOWER(TRIM(COALESCE(name,''))) NOT IN ('all projects','consolidated','various','unassigned','none','n/a','all entities','')" +
+    " AND LOWER(TRIM(COALESCE(name,''))) NOT LIKE 'all projects%'" +
+    " ORDER BY code, name"
+  ).all(entityId, entityId, entityId);
+}
+
 app.post('/api/billcom/push-projects/:entity_id', auth, requireEntityAccess('entity_id'), requireRole('Admin','Accountant'), async (req, res) => {
   const entityId = parseInt(req.params.entity_id);
   if (!entityId) return res.status(400).json({ error: 'Invalid entity_id' });
@@ -7677,7 +7705,7 @@ app.post('/api/billcom/push-projects/:entity_id', auth, requireEntityAccess('ent
   } else if (body.all) {
     rows = db.prepare('SELECT id, code, name FROM dim_projects WHERE entity_id = ? ORDER BY code, name').all(entityId);
   } else if (body.unmapped) {
-    rows = db.prepare('SELECT id, code, name FROM dim_projects WHERE entity_id = ? AND id NOT IN (SELECT cl_project_id FROM billcom_project_map WHERE entity_id = ?) ORDER BY code, name').all(entityId, entityId);
+    rows = getUnmappedPushableProjects(entityId);
   } else {
     return res.status(400).json({ error: 'Provide project_ids:[...], codes:[...], all:true, or unmapped:true' });
   }
@@ -7692,6 +7720,31 @@ app.post('/api/billcom/push-projects/:entity_id', auth, requireEntityAccess('ent
     const out = await pushProjectsToBillcom({ entityId, rows, session, devKey, baseUrl: cfg.api_base_url });
     res.json(out);
   } catch (ex) { return res.status(502).json({ error: 'push failed: ' + ex.message }); }
+});
+
+// Manage the per-entity list of CL projects that must NOT be auto-pushed to
+// Bill.com (rollup/pseudo/entity-level projects, or any the user excludes).
+app.get('/api/billcom/project-push-skip/:entity_id', auth, requireEntityAccess('entity_id'), requireRole('Admin','Accountant'), (req, res) => {
+  const eid = parseInt(req.params.entity_id);
+  const skips = db.prepare('SELECT s.cl_project_id, p.code, p.name FROM billcom_project_push_skip s LEFT JOIN dim_projects p ON p.id = s.cl_project_id WHERE s.entity_id = ? ORDER BY p.code, p.name').all(eid);
+  res.json({ skips });
+});
+app.put('/api/billcom/project-push-skip/:entity_id', auth, requireEntityAccess('entity_id'), requireRole('Admin','Accountant'), (req, res) => {
+  const eid = parseInt(req.params.entity_id);
+  const ids = Array.isArray(req.body && req.body.cl_project_ids) ? req.body.cl_project_ids.map(Number).filter(function (n) { return Number.isInteger(n) && n > 0; }) : null;
+  if (!ids) return res.status(400).json({ error: 'Body must include cl_project_ids: array of project ids' });
+  const now = new Date().toISOString();
+  const by = (req.user && (req.user.email || req.user.name)) || null;
+  try {
+    const tx = db.transaction(function () {
+      db.prepare('DELETE FROM billcom_project_push_skip WHERE entity_id = ?').run(eid);
+      const ins = db.prepare('INSERT OR IGNORE INTO billcom_project_push_skip (entity_id, cl_project_id, created_by, created_at) VALUES (?,?,?,?)');
+      for (const pid of ids) ins.run(eid, pid, by, now);
+    });
+    tx();
+  } catch (e) { return res.status(500).json({ error: e.message }); }
+  const skips = db.prepare('SELECT s.cl_project_id, p.code, p.name FROM billcom_project_push_skip s LEFT JOIN dim_projects p ON p.id = s.cl_project_id WHERE s.entity_id = ? ORDER BY p.code, p.name').all(eid);
+  res.json({ skips, count: skips.length });
 });
 
 
@@ -8679,6 +8732,25 @@ app.post('/api/billcom/sync/:entity_id', auth, requireEntityAccess('entity_id'),
         result.coa_push = { created: _created, mapped: _mapped, errors: _pushOut.errors.length };
       }
     } catch (e) { console.error('[billcom sync] entity ' + entityId + ': COA auto-push failed: ' + e.message); }
+  }
+
+  // -- Keep Bill.com's Departments in step with CL projects (auto-push) --------
+  // Mirror of the CoA auto-push above: create in Bill.com a Department for any CL
+  // project not yet mapped, so a coder can code a bill to it and the synced JE
+  // lands on the right project. Excludes the push-skip list and obvious
+  // rollup/pseudo projects (getUnmappedPushableProjects). Only when something is
+  // missing, never in preview, best-effort: a failure is logged, never blocks sync.
+  if (!preview) {
+    try {
+      const _projRows = getUnmappedPushableProjects(entityId);
+      if (_projRows.length) {
+        const _pOut = await pushProjectsToBillcom({ entityId, rows: _projRows, session, devKey: listArgs.devKey, baseUrl: cfg.api_base_url });
+        const _pc = _pOut.pushed.length, _pm = _pOut.mapped_only.length;
+        if (_pc || _pm) { try { logSync.run(entityId, 'project', null, null, 'success', 'auto-pushed projects to Bill.com: ' + _pc + ' created, ' + _pm + ' mapped', now, null); } catch (e) {} }
+        if (_pOut.errors.length) console.error('[billcom sync] entity ' + entityId + ': project auto-push had ' + _pOut.errors.length + ' error(s): ' + JSON.stringify(_pOut.errors.slice(0, 3)));
+        result.project_push = { created: _pc, mapped: _pm, errors: _pOut.errors.length };
+      }
+    } catch (e) { console.error('[billcom sync] entity ' + entityId + ': project auto-push failed: ' + e.message); }
   }
 
   // Vendor name comes straight off the bill object — the v3 bill (both the list

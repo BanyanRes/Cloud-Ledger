@@ -1789,29 +1789,6 @@ function BillcomSetup({entities,activeEntity,setActiveEntity,initialTab}) {
     setMapPushing(false);
   };
 
-  const pushProjectsBc=async(scope='unmapped')=>{
-    if(!selectedEntity)return;
-    const isAll=scope==='all';
-    const label=isAll?'ALL CloudLedger projects':'CloudLedger projects not yet in Bill.com';
-    if(!window.confirm('Create '+label+' in Bill.com as Departments and auto-map them? Projects already in Bill.com (by name/code) are skipped.'))return;
-    setMapPushing(true);setMapMsg('');setMapErr('');
-    try{
-      const r=await api.pushBillcomProjects(selectedEntity, isAll?{all:true}:{unmapped:true});
-      const pushed=(r.pushed||[]).length;
-      const mappedOnly=(r.mapped_only||[]).length;
-      const skipped=(r.skipped_existing||[]).length;
-      const errs=(r.errors||[]).length;
-      const parts=[];
-      if(pushed>0)parts.push('Created '+pushed+' department(s) in Bill.com');
-      if(mappedOnly>0)parts.push('Mapped '+mappedOnly+' existing');
-      if(skipped>0)parts.push('Skipped '+skipped+' already mapped');
-      if(errs>0)parts.push(errs+' error(s)');
-      setMapMsg(parts.join(' | ')||'No changes.');
-      if(errs>0)setMapErr('Errors: '+r.errors.map(e=>(e.code||'')+' '+e.name+': '+(e.error||e.status)).join('; '));
-    }catch(e){setMapErr('Push projects failed: '+e.message);}
-    setMapPushing(false);
-  };
-
   const loadSyncLogs=useCallback(async()=>{
     if(!selectedEntity)return;
     setSyncLogsLoading(true);
@@ -2143,7 +2120,6 @@ function BillcomSetup({entities,activeEntity,setActiveEntity,initialTab}) {
             <button style={S.btnS} onClick={loadMapping} disabled={mapLoading||mapPushing}>{mapLoading?'Loading...':'Refresh from Bill.com'}</button>
             <button style={S.btnS} onClick={()=>pushCoaToBillcom('all')} disabled={mapPushing||mapLoading||mapSaving} title="Create every CloudLedger account (all types) in Bill.com and auto-map them">{mapPushing?'Pushing...':'Push ALL CL accounts to Bill.com'}</button>
             <button style={S.btnS} onClick={()=>pushCoaToBillcom('expenses')} disabled={mapPushing||mapLoading||mapSaving} title="Create only CloudLedger Expense accounts in Bill.com and auto-map them">{mapPushing?'Pushing...':'Push Expenses only'}</button>
-            <button style={S.btnS} onClick={()=>pushProjectsBc('unmapped')} disabled={mapPushing||mapLoading||mapSaving} title="Create CloudLedger projects not yet in Bill.com as Bill.com Departments and auto-map them">{mapPushing?'Pushing...':'Push CL projects to Bill.com'}</button>
             <button style={S.btnP} onClick={saveMappings} disabled={mapSaving||mapLoading}>{mapSaving?'Saving...':'Save Mappings'}</button>
           </div>
         </div>
