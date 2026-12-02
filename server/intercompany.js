@@ -1316,7 +1316,7 @@ function listUnmappedAccounts(db, entityId, { computeBalances, as_of }) {
       row.reason = 'answered from the uploaded TB as of ' + nodeTb.as_of;
       continue;
     }
-    if (CAPITAL_EQUITY_TYPES.includes(row.ic_type) && row.counterparty_entity_id == null && !row.individual) {
+    if (row.ic_type === 'contributed_capital' && row.counterparty_entity_id == null && !row.individual) {
       row.investor_capital = true;
       continue;
     }
@@ -1325,7 +1325,11 @@ function listUnmappedAccounts(db, entityId, { computeBalances, as_of }) {
     // ledger here to name an account on, so the mapping completes without one.
     // The reconciliation offers a manually entered value to compare against.
     if (row.counterparty_entity_id == null) {
-      if (!row.individual) {
+      // Deferred development/acquisition fee and distribution are mapped to a
+      // counterparty entity + account (they tie to that party's Investment), so
+      // an unrecognised name leaves them unmapped to pick, not external.
+      const picksCounterparty = ['deferred_development_fee', 'deferred_acquisition_fee', 'distribution'].includes(row.ic_type);
+      if (!row.individual && !picksCounterparty) {
         row.is_external = 1;
         row.reason = 'no ledger in CloudLedger — classified external';
       }
