@@ -549,6 +549,7 @@ export const api = {
   syncBillcom: (entityId) => request('/billcom/sync/' + entityId, { method: 'POST' }),
   unsyncBillcom: (entityId, dryRun, asOf) => request('/billcom/unsync/' + entityId, { method: 'POST', body: { dry_run: !!dryRun, as_of: asOf || null } }),
   pushBillcomCoa: (entityId, body) => request('/billcom/push-coa/' + entityId, { method: 'POST', body }),
+  pushBillcomProjects: (entityId, body) => request('/billcom/push-projects/' + entityId, { method: 'POST', body }),
   getBillcomSyncLog: (entityId, limit) => request('/billcom/sync-log/' + entityId + (limit ? '?limit=' + limit : '')),
   getApAging: (entityId, asOf) => request('/billcom/ap-aging/' + entityId + (asOf ? '?as_of=' + asOf : '')),
   getForm1099: (entityId, year, threshold) => request('/ap/form1099/' + entityId + '?year=' + (year||'') + (threshold!=null?('&threshold='+threshold):'')),

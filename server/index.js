@@ -7610,6 +7610,90 @@ app.post('/api/billcom/push-coa/:entity_id', auth, requireEntityAccess('entity_i
   } catch (ex) { return res.status(502).json({ error: 'push failed: ' + ex.message }); }
 });
 
+// Push CL projects into Bill.com as Departments (Bill.com's Department
+// classification is the field that carries the PROJECT for Banyan). Creates any
+// that don't already exist (matched by name / code / combined label), then
+// writes billcom_project_map immediately so bills code to the right project
+// without waiting for a re-sync. Mirrors pushCoaToBillcom. Best-effort per row;
+// returns a summary of what was created / mapped / skipped.
+async function pushProjectsToBillcom({ entityId, rows, session, devKey, baseUrl }) {
+  let existing = [];
+  try { existing = await billcomListClassification({ sessionId: session.sessionId, devKey, baseUrl, resource: 'departments' }); }
+  catch (e) { existing = []; }
+  const norm = (s) => String(s || '').trim().toLowerCase().replace(/^%+/, '').replace(/\s+/g, ' ');
+  const byKey = new Map();
+  for (const d of existing) {
+    const nm = d && (d.name || d.shortName || d.description);
+    if (nm) byKey.set(norm(nm), d);
+  }
+  const headers = { 'Content-Type': 'application/json', 'sessionId': session.sessionId, 'devKey': devKey, 'Accept': 'application/json' };
+  const insMap = db.prepare('INSERT INTO billcom_project_map (entity_id, billcom_dept_id, billcom_dept_name, cl_project_id, created_at) VALUES (?,?,?,?,?) ON CONFLICT(entity_id, billcom_dept_id) DO UPDATE SET cl_project_id=excluded.cl_project_id, billcom_dept_name=excluded.billcom_dept_name');
+  const mappedCl = new Set(db.prepare('SELECT cl_project_id FROM billcom_project_map WHERE entity_id = ?').all(entityId).map(function (r) { return r.cl_project_id; }));
+  const out = { pushed: [], mapped_only: [], skipped_existing: [], errors: [] };
+  for (const row of rows) {
+    try {
+      // Department display name carries the code so accountants see it and the
+      // round-trip auto-map matches on code / name / combined label.
+      const deptName = row.code ? (String(row.code).trim() + ' ' + String(row.name).trim()) : String(row.name).trim();
+      let dept = byKey.get(norm(deptName)) || byKey.get(norm(row.name)) || (row.code ? byKey.get(norm(row.code)) : null);
+      if (dept && dept.id) {
+        insMap.run(entityId, String(dept.id), dept.name || deptName, row.id, new Date().toISOString());
+        if (mappedCl.has(row.id)) out.skipped_existing.push({ code: row.code, name: row.name, billcom_id: dept.id });
+        else { out.mapped_only.push({ code: row.code, name: row.name, billcom_id: dept.id }); mappedCl.add(row.id); }
+        continue;
+      }
+      const payload = { name: deptName };
+      if (row.code) payload.shortName = String(row.code).trim().slice(0, 20);
+      const r = await fetch(baseUrl + '/classifications/departments', { method: 'POST', headers, body: JSON.stringify(payload) });
+      const txt = await r.text();
+      let j; try { j = JSON.parse(txt); } catch { j = null; }
+      if (!r.ok || !j || !j.id) {
+        out.errors.push({ code: row.code, name: row.name, status: r.status, error: txt.slice(0, 400) });
+        continue;
+      }
+      insMap.run(entityId, String(j.id), j.name || deptName, row.id, new Date().toISOString());
+      mappedCl.add(row.id);
+      out.pushed.push({ code: row.code, name: row.name, billcom_id: j.id, billcom_name: j.name || deptName });
+    } catch (ex) {
+      out.errors.push({ code: row.code, name: row.name, error: ex.message });
+    }
+  }
+  return out;
+}
+
+app.post('/api/billcom/push-projects/:entity_id', auth, requireEntityAccess('entity_id'), requireRole('Admin','Accountant'), async (req, res) => {
+  const entityId = parseInt(req.params.entity_id);
+  if (!entityId) return res.status(400).json({ error: 'Invalid entity_id' });
+  const cfg = db.prepare('SELECT * FROM billcom_config WHERE entity_id = ?').get(entityId);
+  if (!cfg) return res.status(400).json({ error: 'Bill.com not configured' });
+  const body = req.body || {};
+  let rows;
+  if (Array.isArray(body.project_ids) && body.project_ids.length > 0) {
+    const ph = body.project_ids.map(function () { return '?'; }).join(',');
+    rows = db.prepare('SELECT id, code, name FROM dim_projects WHERE entity_id = ? AND id IN (' + ph + ') ORDER BY code, name').all(entityId, ...body.project_ids);
+  } else if (Array.isArray(body.codes) && body.codes.length > 0) {
+    const ph = body.codes.map(function () { return '?'; }).join(',');
+    rows = db.prepare('SELECT id, code, name FROM dim_projects WHERE entity_id = ? AND code IN (' + ph + ') ORDER BY code, name').all(entityId, ...body.codes);
+  } else if (body.all) {
+    rows = db.prepare('SELECT id, code, name FROM dim_projects WHERE entity_id = ? ORDER BY code, name').all(entityId);
+  } else if (body.unmapped) {
+    rows = db.prepare('SELECT id, code, name FROM dim_projects WHERE entity_id = ? AND id NOT IN (SELECT cl_project_id FROM billcom_project_map WHERE entity_id = ?) ORDER BY code, name').all(entityId, entityId);
+  } else {
+    return res.status(400).json({ error: 'Provide project_ids:[...], codes:[...], all:true, or unmapped:true' });
+  }
+  if (!rows || rows.length === 0) return res.status(404).json({ error: 'No matching CL projects found' });
+  let session, devKey;
+  try {
+    const pw = billcomDecrypt(cfg.password_enc);
+    devKey = billcomDecrypt(cfg.dev_key_enc);
+    session = await billcomLogin({ username: cfg.username, password: pw, orgId: cfg.org_id, devKey, baseUrl: cfg.api_base_url });
+  } catch (ex) { return res.status(502).json({ error: 'login failed: ' + ex.message }); }
+  try {
+    const out = await pushProjectsToBillcom({ entityId, rows, session, devKey, baseUrl: cfg.api_base_url });
+    res.json(out);
+  } catch (ex) { return res.status(502).json({ error: 'push failed: ' + ex.message }); }
+});
+
 
 
 
