@@ -80,10 +80,37 @@ function formatLongDate(s) {
 
 const fmtMoney = (n) => '$' + (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-// Pull the fund's investor commitments (the supporting data for the calc).
-function loadInvestors(db, eid) {
+// Contribution (contributed-capital) GL accounts for the fund. Called-to-date is
+// the net balance of these accounts per investor class (calls net of returns of
+// capital) — the SAME figure the PCAP reports as "contributed capital", so the
+// calc's Uncalled ties to PCAP's "unfunded". This is the GL source of truth; the
+// investor_commitments.called_amount field is informational and not maintained.
+const CONTRIB_ACCTS = ['30100', '301100', '301200', '301300', '301800'];
+
+// Called-to-date for every investor class in one query: net credit balance of the
+// contribution accounts (credit − debit; equity accounts), as of `asOf`
+// (YYYY-MM-DD) or through all posted entries when asOf is falsy. -> { class_id: amt }.
+function calledToDateMap(db, eid, asOf) {
+  const ph = CONTRIB_ACCTS.map(() => '?').join(',');
+  const dateWhere = asOf ? ' AND je.date <= ?' : '';
+  const args = [eid, ...CONTRIB_ACCTS];
+  if (asOf) args.push(asOf);
   const rows = db.prepare(`
-    SELECT ic.class_id, c.name AS investor, ic.commitment_amount, ic.called_amount
+    SELECT jl.class_id AS class_id, SUM(jl.credit) - SUM(jl.debit) AS bal
+    FROM journal_lines jl JOIN journal_entries je ON jl.entry_id = je.id
+    WHERE je.entity_id = ? AND jl.account_code IN (${ph})${dateWhere}
+    GROUP BY jl.class_id
+  `).all(...args);
+  const map = {};
+  for (const r of rows) if (r.class_id != null) map[r.class_id] = round2(r.bal);
+  return map;
+}
+
+// Pull the fund's investor commitments (the supporting data for the calc). Called-
+// to-date comes from the GL contribution accounts (calledMap), not a stored field.
+function loadInvestors(db, eid, calledMap) {
+  const rows = db.prepare(`
+    SELECT ic.class_id, c.name AS investor, ic.commitment_amount
     FROM investor_commitments ic JOIN dim_classes c ON c.id = ic.class_id
     WHERE ic.entity_id = ? ORDER BY c.name
   `).all(eid);
@@ -91,7 +118,7 @@ function loadInvestors(db, eid) {
     class_id: r.class_id,
     investor: r.investor,
     commitment_amount: round2(r.commitment_amount),
-    called_to_date: round2(r.called_amount),
+    called_to_date: round2((calledMap && calledMap[r.class_id]) || 0),
   }));
 }
 
@@ -115,9 +142,10 @@ function allocate(investors, total, basis) {
   return floorC.map(c => c / 100);
 }
 
-// Build the computed calc rows + totals for a given total/basis.
-function computeCalc(db, eid, total, basis) {
-  const investors = loadInvestors(db, eid);
+// Build the computed calc rows + totals for a given total/basis. Called-to-date is
+// read from the GL contribution accounts as of `asOf` (or current when omitted).
+function computeCalc(db, eid, total, basis, asOf) {
+  const investors = loadInvestors(db, eid, calledToDateMap(db, eid, asOf));
   const alloc = allocate(investors, total, basis);
   const totalCommit = round2(investors.reduce((s, i) => s + i.commitment_amount, 0));
   const lines = investors.map((i, idx) => {
@@ -457,7 +485,7 @@ function registerCapitalCallRoutes(app, ctx) {
       const eid = parseInt(req.params.eid);
       const total = Number(req.query.total || 0);
       const basis = req.query.basis === 'uncalled' ? 'uncalled' : 'commitment';
-      const calc = computeCalc(db, eid, total, basis);
+      const calc = computeCalc(db, eid, total, basis, req.query.call_date || null);
       if (!calc.lines.length) return res.status(400).json({ error: 'This fund has no investor commitments to allocate against.' });
       const ent = getEntity(eid);
       const call = { call_number: null, call_date: req.query.call_date || null, due_date: req.query.due_date || null, total_amount: round2(total), basis };
@@ -483,7 +511,7 @@ function registerCapitalCallRoutes(app, ctx) {
     const total = Number(b.total_amount || 0);
     if (!(total > 0)) return res.status(400).json({ error: 'Enter a total capital call amount greater than zero.' });
     const basis = b.basis === 'uncalled' ? 'uncalled' : 'commitment';
-    const calc = computeCalc(db, eid, total, basis);
+    const calc = computeCalc(db, eid, total, basis, b.call_date || null);
     if (!calc.lines.length) return res.status(400).json({ error: 'This fund has no investor commitments to allocate against. Add investor commitments first.' });
     const now = new Date().toISOString();
     const maxNo = db.prepare('SELECT MAX(call_number) AS n FROM capital_calls WHERE entity_id = ?').get(eid);
@@ -559,7 +587,7 @@ function registerCapitalCallRoutes(app, ctx) {
       b.status !== undefined ? b.status : call.status,
       now, id, eid);
     if (reallocate) {
-      const calc = computeCalc(db, eid, total, basis);
+      const calc = computeCalc(db, eid, total, basis, (b.call_date !== undefined ? b.call_date : call.call_date) || null);
       db.prepare('DELETE FROM capital_call_lines WHERE call_id = ?').run(id);
       const ins = db.prepare(`INSERT INTO capital_call_lines (call_id, class_id, investor, commitment_amount, called_to_date, this_call, sort_order) VALUES (?,?,?,?,?,?,?)`);
       const tx = db.transaction(() => { calc.lines.forEach((l, i) => ins.run(id, l.class_id, l.investor, l.commitment_amount, l.called_to_date, l.this_call, i)); });
