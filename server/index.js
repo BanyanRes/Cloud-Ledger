@@ -12148,7 +12148,7 @@ app.post('/api/ap/form1099/:entity_id/reconcile-payments', auth, requireEntityAc
   try { const vlist = await billcomListVendors({ ...listArgs, maxItems: 5000 }); for (const v of vlist) { const id = String(pick(v, 'id') || ''); const n = pick(v, 'name', 'vendorName', 'companyName'); if (id && n) vendorById.set(id, n); } } catch (e) {}
   const myBills = new Set(db.prepare("SELECT billcom_id FROM billcom_sync_log WHERE entity_id = ? AND sync_type = 'bill' AND status = 'success'").all(entityId).map((r) => String(r.billcom_id)));
   const isDisbursed = (pay) => { if (String(pick(pay, 'status', 'paymentStatus') || '').toUpperCase() !== 'PAID') return false; const voids = pick(pay, 'voidInfo'); if (Array.isArray(voids) && voids.length > 0) return false; if (pick(pay, 'cancelRequestSubmitted') === true) return false; const pd = String(pick(pay, 'processDate', 'process_date', 'paymentDate') || ''); return !!pd && pd >= from && pd <= to; };
-  const bcByVendor = new Map(); let bcUnattributed = 0, bcOtherEntity = 0;
+  const bcByVendor = new Map(); const bcDetailByKey = new Map(); let bcUnattributed = 0, bcOtherEntity = 0;
   for (const pay of payments) {
     if (!isDisbursed(pay)) continue;
     const vn = pick(pay, 'vendorName', 'vendor_name') || vendorById.get(String(pick(pay, 'vendorId', 'vendor_id') || '')) || '';
@@ -12162,10 +12162,10 @@ app.post('/api/ap/form1099/:entity_id/reconcile-payments', auth, requireEntityAc
     if (scoped <= 0) continue;
     if (!vn) { bcUnattributed += scoped; continue; }
     const key = nk(vn); const cur = bcByVendor.get(key) || { name: vn, amt: 0, card: 0, count: 0 };
-    cur.amt += scoped; if (isCard) cur.card += scoped; cur.count++; bcByVendor.set(key, cur);
+    cur.amt += scoped; if (isCard) cur.card += scoped; cur.count++; bcByVendor.set(key, cur); { const _pd = String(pick(pay, 'processDate', 'process_date', 'paymentDate') || ''); const _pref = pick(pay, 'refNumber', 'confirmationNumber', 'paymentConfirmation', 'id'); const _bl = bcDetailByKey.get(key) || []; _bl.push({ date: _pd, ref: _pref == null ? '' : String(_pref), amount: r2(scoped), card: !!isCard }); bcDetailByKey.set(key, _bl); }
   }
   const glRows = db.prepare(`SELECT je.vendor AS vendor, SUM(jl.debit) AS gl_paid FROM journal_entries je JOIN journal_lines jl ON jl.entry_id = je.id WHERE je.entity_id = ? AND je.vendor IS NOT NULL AND TRIM(je.vendor) <> '' AND je.date >= ? AND je.date <= ? AND jl.account_code = ? GROUP BY je.vendor HAVING SUM(jl.debit) <> 0`).all(entityId, from, to, apAccount);
-  const glByKey = new Map(); for (const g of glRows) glByKey.set(nk(g.vendor), { name: g.vendor, gl_paid: r2(g.gl_paid) });
+  const glByKey = new Map(); for (const g of glRows) glByKey.set(nk(g.vendor), { name: g.vendor, gl_paid: r2(g.gl_paid) }); const glDetailByKey = new Map(); try { for (const g2 of db.prepare("SELECT je.date AS date, je.entry_num AS entry_num, je.doc_number AS doc_number, je.memo AS memo, je.vendor AS vendor, jl.description AS line_desc, jl.debit AS debit FROM journal_entries je JOIN journal_lines jl ON jl.entry_id = je.id WHERE je.entity_id = ? AND je.vendor IS NOT NULL AND TRIM(je.vendor) <> '' AND je.date >= ? AND je.date <= ? AND jl.account_code = ? AND jl.debit <> 0 ORDER BY je.date, je.entry_num").all(entityId, from, to, apAccount)) { const _k = nk(g2.vendor); const _a = glDetailByKey.get(_k) || []; _a.push({ date: g2.date, je: g2.entry_num, doc: g2.doc_number || '', memo: g2.line_desc || g2.memo || '', amount: r2(g2.debit) }); glDetailByKey.set(_k, _a); } } catch (e) {}
   const keys = new Set([...glByKey.keys(), ...bcByVendor.keys()]);
   const vendors = [];
   for (const k of keys) {
@@ -12173,7 +12173,7 @@ app.post('/api/ap/form1099/:entity_id/reconcile-payments', auth, requireEntityAc
     const gl_paid = g ? g.gl_paid : 0; const bc_paid = b ? r2(b.amt) : 0; const bc_card = b ? r2(b.card) : 0;
     const diff = r2(gl_paid - bc_paid);
     const note = Math.abs(diff) < 0.01 ? 'match' : (diff > 0 ? 'GL exceeds Bill.com (paid outside Bill.com or non-cash A/P debit)' : 'Bill.com exceeds GL (payment not posted to GL)');
-    vendors.push({ vendor: (g && g.name) || (b && b.name) || k, gl_paid, bc_paid, bc_card, diff, note });
+    const _row = { vendor: (g && g.name) || (b && b.name) || k, gl_paid, bc_paid, bc_card, diff, note }; if (Math.abs(diff) >= 0.01) { _row.gl_detail = glDetailByKey.get(k) || []; _row.bc_detail = bcDetailByKey.get(k) || []; } vendors.push(_row);
   }
   vendors.sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
   const totGl = r2(vendors.reduce((s2, v) => s2 + v.gl_paid, 0));
