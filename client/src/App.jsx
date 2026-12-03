@@ -1433,8 +1433,9 @@ function CapitalCalls({entityId,entityName,canEdit=true}){
     if(!(Number(total)>0)){setErr('Enter a total capital call amount greater than zero.');return;}
     setSaving(true);setErr('');setMsg('');
     try{
-      const r=await api.createCapCall(entityId,{total_amount:Number(total),basis,call_date:callDate||null,due_date:dueDate||null,purpose:purpose||null});
-      setMsg('Capital call saved.');setTotal('');setPreview(null);setPurpose('');
+      const r=await api.createCapCall(entityId,{total_amount:Number(total),basis,call_date:callDate||null,due_date:dueDate||null,purpose:purpose||null,status:'prepared'});
+      await dl(()=>api.getCapCallNoticesZip(entityId,r.id));
+      setMsg('Capital call approved — individual notices prepared (one PDF per investor, downloaded as a ZIP).');setTotal('');setPreview(null);setPurpose('');
       loadList();await openCall(r.id);
     }catch(e){setErr(e.message);}finally{setSaving(false);}
   };
@@ -1547,7 +1548,7 @@ function CapitalCalls({entityId,entityName,canEdit=true}){
 
       <div style={{...S.card}}>
         <div style={S.h2}>Approve &amp; prepare notices</div>
-        <div style={{fontSize:12,color:T.textMuted,marginBottom:14}}>Review the wording below (it reproduces the fund notice exactly), then generate an individual notice PDF for every investor. Placeholders fill automatically: <code>{'{fund}'}</code>, <code>{'{investor}'}</code>, <code>{'{amount}'}</code>, <code>{'{due_date}'}</code>.</div>
+        <div style={{fontSize:12,color:T.textMuted,marginBottom:14}}>Review the wording below (it reproduces the fund notice exactly), then generate an individual notice PDF for every investor. Placeholders fill automatically: <code>{'{fund}'}</code>, <code>{'{investor}'}</code>, <code>{'{amount}'}</code>, <code>{'{due_date}'}</code>, <code>{'{purpose}'}</code>.</div>
         {cfg&&<div>
           <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(240px,1fr))',gap:12}}>
             <div style={{marginBottom:12}}><label style={S.label}>Delivery line</label><input value={cfg.delivery||''} onChange={e=>setCfgField('delivery',e.target.value)} style={S.input}/></div>
@@ -1596,13 +1597,13 @@ function CapitalCalls({entityId,entityName,canEdit=true}){
         <div><label style={S.label}>Notice date</label><input type='date' value={callDate} onChange={e=>setCallDate(e.target.value)} style={{...S.input,width:160}}/></div>
         <div><label style={S.label}>Due date</label><input type='date' value={dueDate} onChange={e=>setDueDate(e.target.value)} style={{...S.input,width:160}}/></div>
       </div>
-      <div style={{marginTop:12}}><label style={S.label}>Purpose (optional, internal)</label><input value={purpose} onChange={e=>setPurpose(e.target.value)} placeholder='e.g. fund investments and partnership expenses' style={{...S.input,maxWidth:520}}/></div>
+      <div style={{marginTop:12}}><label style={S.label}>Notice wording — use of funds (appears on each investor notice)</label><textarea value={purpose} onChange={e=>setPurpose(e.target.value)} rows={2} placeholder='The funds from this contribution will be used to make investments and pay partnership expenses.' style={{...S.input,maxWidth:760,resize:'vertical',fontFamily:'inherit'}}/></div>
       {busyPrev&&<div style={{fontSize:12,color:T.textMuted,marginTop:12}}>Calculating…</div>}
       {preview&&<div style={{marginTop:16}}>
         <div style={{fontSize:13,color:T.textMuted,marginBottom:8}}>Allocation preview — {preview.lines.length} investors, ties to ${money(preview.total_amount)}:</div>
         {calcTable(preview,false)}
         <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
-          <button style={{...S.btnP,opacity:saving?0.6:1}} disabled={saving||!canEdit} onClick={save}>{saving?'Saving…':'Save capital call'}</button>
+          <button style={{...S.btnP,opacity:saving?0.6:1}} disabled={saving||!canEdit} onClick={save}>{saving?'Preparing…':'Prepare capital call notices'}</button>
           <button style={S.btnExport} disabled={busyXl} onClick={exportPreviewXlsx}>{busyXl?'Exporting…':'Export to Excel'}</button>
         </div>
       </div>}

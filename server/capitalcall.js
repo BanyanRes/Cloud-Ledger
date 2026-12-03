@@ -184,7 +184,7 @@ function defaultNoticeConfig(fundName) {
   return {
     delivery: 'VIA ELECTRONIC DELIVERY',
     heading: '{fund} capital call due {due_date}',
-    intro: 'Pursuant to Article IV of the {fund} limited partnership agreement, please be advised that the general partner, on behalf of the partnership, is calling a portion of your committed capital. This capital call is due {due_date}. The funds from this contribution will be used to make investments and pay partnership expenses.',
+    intro: 'Pursuant to Article IV of the {fund} limited partnership agreement, please be advised that the general partner, on behalf of the partnership, is calling a portion of your committed capital. This capital call is due {due_date}. {purpose}',
     amount_line: 'Your cash contribution to be submitted to the partnership for this capital call is {amount}.',
     remit_intro: 'Please remit payment by wire transfer in US Dollars by the close of business on {due_date} in accordance with the instructions provided below:',
     wire: [
@@ -209,7 +209,7 @@ function mergeNoticeConfig(fundName, stored) {
 }
 
 function subst(tmpl, vars) {
-  return String(tmpl == null ? '' : tmpl).replace(/\{(fund|due_date|amount|investor)\}/g, (_, k) => vars[k] != null ? vars[k] : '');
+  return String(tmpl == null ? '' : tmpl).replace(/\{(fund|due_date|amount|investor|purpose)\}/g, (_, k) => vars[k] != null ? vars[k] : '');
 }
 
 function resolveLogo(templatesDir) {
@@ -645,6 +645,11 @@ function registerCapitalCallRoutes(app, ctx) {
       amount: fmtMoney(line.this_call),
       call_date: data.call.call_date,
       due_date: formatLongDate(data.call.due_date),
+      // The use-of-funds sentence that fills {purpose} in the notice intro. Comes
+      // from the call's Purpose box; falls back to the standard wording if blank.
+      purpose: (data.call.purpose && String(data.call.purpose).trim())
+        ? String(data.call.purpose).trim()
+        : 'The funds from this contribution will be used to make investments and pay partnership expenses.',
     };
   }
 
