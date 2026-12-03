@@ -392,6 +392,39 @@ export const api = {
   createCommitment: (eid, body) => request('/entities/' + eid + '/commitments', { method: 'POST', body }),
   updateCommitment: (eid, id, body) => request('/entities/' + eid + '/commitments/' + id, { method: 'PATCH', body }),
   deleteCommitment: (eid, id) => request('/entities/' + eid + '/commitments/' + id, { method: 'DELETE' }),
+  // Capital Calls (CLRF workpaper)
+  capCallPreview: (eid, total_amount, basis) => request('/entities/' + eid + '/capital-calls/preview', { method: 'POST', body: { total_amount, basis } }),
+  getCapCalls: (eid) => request('/entities/' + eid + '/capital-calls'),
+  getCapCall: (eid, id) => request('/entities/' + eid + '/capital-calls/' + id),
+  createCapCall: (eid, body) => request('/entities/' + eid + '/capital-calls', { method: 'POST', body }),
+  updateCapCall: (eid, id, body) => request('/entities/' + eid + '/capital-calls/' + id, { method: 'PATCH', body }),
+  deleteCapCall: (eid, id) => request('/entities/' + eid + '/capital-calls/' + id, { method: 'DELETE' }),
+  applyCapCall: (eid, id) => request('/entities/' + eid + '/capital-calls/' + id + '/apply', { method: 'POST' }),
+  getCapCallExcel: async (eid, id) => {
+    const token = getToken();
+    const res = await fetch(API_BASE + '/entities/' + eid + '/capital-calls/' + id + '/calc.xlsx', { headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}) } });
+    if (res.status === 401) { clearToken(); window.location.reload(); return null; }
+    if (!res.ok) { let m = ''; try { m = (await res.json()).error; } catch {} throw new Error(m || ('Export failed (HTTP ' + res.status + ')')); }
+    const cd = res.headers.get('content-disposition') || ''; const mm = /filename="([^"]+)"/.exec(cd);
+    return { blob: await res.blob(), filename: mm ? mm[1] : 'Capital Call Calculation.xlsx' };
+  },
+  getCapCallNoticesZip: async (eid, id) => {
+    const token = getToken();
+    const res = await fetch(API_BASE + '/entities/' + eid + '/capital-calls/' + id + '/notices.zip', { headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}) } });
+    if (res.status === 401) { clearToken(); window.location.reload(); return null; }
+    if (!res.ok) { let m = ''; try { m = (await res.json()).error; } catch {} throw new Error(m || ('Notice generation failed (HTTP ' + res.status + ')')); }
+    const cd = res.headers.get('content-disposition') || ''; const mm = /filename="([^"]+)"/.exec(cd);
+    return { blob: await res.blob(), filename: mm ? mm[1] : 'Capital Call Notices.zip' };
+  },
+  getCapCallNoticePdf: async (eid, id, lineId) => {
+    const token = getToken();
+    const res = await fetch(API_BASE + '/entities/' + eid + '/capital-calls/' + id + '/notices/' + lineId + '.pdf', { headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}) } });
+    if (res.status === 401) { clearToken(); window.location.reload(); return null; }
+    if (!res.ok) { let m = ''; try { m = (await res.json()).error; } catch {} throw new Error(m || ('Notice generation failed (HTTP ' + res.status + ')')); }
+    const cd = res.headers.get('content-disposition') || ''; const mm = /filename="([^"]+)"/.exec(cd);
+    return { blob: await res.blob(), filename: mm ? mm[1] : 'Capital Call Notice.pdf' };
+  },
+
   getMemorizedReports: (eid) => request('/entities/' + eid + '/memorized-reports'),
   createMemorizedReport: (eid, body) => request('/entities/' + eid + '/memorized-reports', { method: 'POST', body }),
   updateMemorizedReport: (eid, id, body) => request('/entities/' + eid + '/memorized-reports/' + id, { method: 'PATCH', body }),

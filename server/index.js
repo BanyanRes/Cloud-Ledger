@@ -12015,6 +12015,19 @@ require('./pcap').registerPcapRoutes(app, {
   computeBalances: (eid, opts) => computeBalances(eid, opts),
 });
 
+// ═══ CLRF Capital Calls (workpaper) ═══
+// Enter a total capital-call amount for the fund; CloudLedger allocates it
+// pro-rata across investors (Commitment / Called to Date / Uncalled), exports
+// the calc to Excel, and renders an individual capital-call notice PDF per
+// investor on the County Line Rail letterhead. See server/capitalcall.js.
+require('./capitalcall').registerCapitalCallRoutes(app, {
+  db,
+  auth,
+  requireEntityAccess,
+  requireRole,
+  templatesDir: path.join(dataDir, 'templates'),
+});
+
 // ═══ Administration: USC Partner Capital Account Statements (CLIP + Silsbee) ═══
 // Quarterly one-page statement for USC's interest in CLIP Property Owner (54) and
 // CLR Silsbee Property Owner (39), plus the cover email / Outlook draft. Carry-

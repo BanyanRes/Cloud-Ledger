@@ -1238,6 +1238,7 @@ export default function App(){
       ...(isCLRF?[{id:'wp_pcapsched',label:'Partners’ Capital Accounts',icon:'📋',section:'workpapers'}]:[]),
       ...(isCLRF?[{id:'wp_ilpafee',label:'ILPA Fee',icon:'📄',section:'workpapers'}]:[]),
       ...(isCLRF?[{id:'wp_cashflow',label:'Cash Flow Worksheet',icon:'💵',section:'workpapers'}]:[]),
+      ...(isCLRF?[{id:'wp_capitalcall',label:'Capital Calls',icon:'💰',section:'workpapers'}]:[]),
       ...(isCLRF?[{id:'wp_other',label:'Other Workpapers',icon:'🗂️',section:'workpapers'}]:[]),
       ...(isBanyanRes?[{id:'wp_insalloc',label:'Insurance Allocation',icon:'🩺',section:'workpapers'}]:[]),
       ...(canClaClose?[{id:'wp_cla_monthlyclose',label:(quarterlyCla?'Quarterly':'Monthly')+' Closing Workpapers',icon:'📑',section:'workpapers'}]:[]),
@@ -1374,11 +1375,263 @@ export default function App(){
         {page==='fundrep'&&activeEntity&&isCLRF&&<FundReporting entityId={activeEntity} entityName={entityName} key={activeEntity+'-fr-'+rk}/>}
         {page==='fundrep'&&activeEntity&&!isCLRF&&<div style={{...S.card}}><div style={{fontSize:15,fontWeight:600,color:T.textBright,marginBottom:6}}>Fund Reporting is only for fund entities</div><div style={{fontSize:13,color:T.textMuted,lineHeight:1.5,maxWidth:640}}>{entityName} is not a limited-partnership fund. The ASC 946 fund statement package (Statement of Assets, Liabilities &amp; Partners&rsquo; Capital, Schedule of Investments, Statement of Operations, Statement of Changes in Partners&rsquo; Capital, and Statement of Cash Flows) applies to fund entities only. Use <strong>Reports &rsaquo; Financial Statements</strong> for this entity&rsquo;s GL statement package.</div></div>}
         {page==='rep_pcapstmt'&&activeEntity&&isCLRF&&<PcapStatementsReport entityId={activeEntity} entityName={entityName} key={activeEntity+'-ps-'+rk}/>}
+        {page==='wp_capitalcall'&&activeEntity&&isCLRF&&<CapitalCalls entityId={activeEntity} entityName={entityName} canEdit={canEdit} key={activeEntity+'-cc-'+rk}/>}
       </>})()}</div></div>
     {showJE&&activeEntity&&<JournalEntryModal entityId={activeEntity} entityName={_activeEnt?_activeEnt.name:''} isTurnkeyEntity={isTurnkeyEntity} dimsEnabled={dimsEnabled} user={user} onClose={()=>setShowJE(false)} onPosted={()=>setRk(k=>k+1)} form={jeForm} setForm={setJeForm} pendingFiles={jePendingFiles} setPendingFiles={setJePendingFiles}/>}
     {showChangePw&&<SettingsModal onClose={()=>setShowChangePw(false)} user={user} onUserUpdate={u=>setUser(u)}/>}
     {wpEntity&&<WorkpapersModal entity={wpEntity} user={user} onClose={()=>setWpEntity(null)}/>}
   </div>);}
+
+// ═══ CLRF Capital Calls workpaper ═══
+// Enter a total capital-call amount; CloudLedger allocates it pro-rata across the
+// fund's investors (Commitment / Called to Date / Uncalled), exports the calc to
+// Excel, and — once the wording is approved — renders an individual capital-call
+// notice PDF per investor on the County Line Rail letterhead.
+function CapitalCalls({entityId,entityName,canEdit=true}){
+  const money=n=>(n==null||n==='')?'—':Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const pct=n=>(Number(n||0)*100).toFixed(4)+'%';
+  const[calls,setCalls]=useState(null);
+  const[err,setErr]=useState('');
+  const[msg,setMsg]=useState('');
+  // New-call form
+  const[total,setTotal]=useState('');
+  const[basis,setBasis]=useState('commitment');
+  const[callDate,setCallDate]=useState(today());
+  const[dueDate,setDueDate]=useState('');
+  const[purpose,setPurpose]=useState('');
+  const[preview,setPreview]=useState(null);
+  const[busyPrev,setBusyPrev]=useState(false);
+  const[saving,setSaving]=useState(false);
+  // Open call
+  const[open,setOpen]=useState(null);
+  const[busyOpen,setBusyOpen]=useState(false);
+  const[cfg,setCfg]=useState(null);
+  const[savingCfg,setSavingCfg]=useState(false);
+  const[gen,setGen]=useState(false);
+  const[applying,setApplying]=useState(false);
+
+  const loadList=()=>{api.getCapCalls(entityId).then(d=>setCalls(d.calls||[])).catch(e=>setErr(e.message));};
+  useEffect(()=>{setCalls(null);setOpen(null);setCfg(null);setPreview(null);setTotal('');setErr('');setMsg('');loadList();},[entityId]);
+
+  // Live calc preview as the amount/basis change
+  useEffect(()=>{
+    const t=String(total).trim();
+    if(t===''||isNaN(Number(t))||Number(t)<=0){setPreview(null);return;}
+    let cancelled=false;setBusyPrev(true);
+    api.capCallPreview(entityId,Number(t),basis)
+      .then(d=>{if(!cancelled)setPreview(d);})
+      .catch(e=>{if(!cancelled)setErr(e.message);})
+      .finally(()=>{if(!cancelled)setBusyPrev(false);});
+    return()=>{cancelled=true;};
+  },[total,basis,entityId]);
+
+  const dl=async(fn)=>{try{const out=await fn();if(!out)return;const url=URL.createObjectURL(out.blob);const a=document.createElement('a');a.href=url;a.download=out.filename;a.click();URL.revokeObjectURL(url);}catch(e){setErr(e.message);}};
+
+  const save=async()=>{
+    if(!(Number(total)>0)){setErr('Enter a total capital call amount greater than zero.');return;}
+    setSaving(true);setErr('');setMsg('');
+    try{
+      const r=await api.createCapCall(entityId,{total_amount:Number(total),basis,call_date:callDate||null,due_date:dueDate||null,purpose:purpose||null});
+      setMsg('Capital call saved.');setTotal('');setPreview(null);setPurpose('');
+      loadList();await openCall(r.id);
+    }catch(e){setErr(e.message);}finally{setSaving(false);}
+  };
+
+  const openCall=async(id)=>{
+    setBusyOpen(true);setErr('');setMsg('');
+    try{const d=await api.getCapCall(entityId,id);setOpen(d);setCfg(d.notice_config);}
+    catch(e){setErr(e.message);}finally{setBusyOpen(false);}
+  };
+  const closeCall=()=>{setOpen(null);setCfg(null);setMsg('');loadList();};
+
+  const del=async(id)=>{
+    if(!window.confirm('Delete this capital call and its calculation? This cannot be undone.'))return;
+    setErr('');setMsg('');
+    try{await api.deleteCapCall(entityId,id);if(open&&open.call.id===id){setOpen(null);setCfg(null);}loadList();}
+    catch(e){setErr(e.message);}
+  };
+
+  const saveCfg=async()=>{
+    if(!open)return;setSavingCfg(true);setErr('');setMsg('');
+    try{await api.updateCapCall(entityId,open.call.id,{notice_config:cfg});setMsg('Notice wording saved.');}
+    catch(e){setErr(e.message);}finally{setSavingCfg(false);}
+  };
+  const genNotices=async()=>{
+    if(!open)return;setGen(true);setErr('');setMsg('');
+    try{await api.updateCapCall(entityId,open.call.id,{notice_config:cfg});await dl(()=>api.getCapCallNoticesZip(entityId,open.call.id));setMsg('Individual notices generated (one PDF per investor).');}
+    catch(e){setErr(e.message);}finally{setGen(false);}
+  };
+  const applyCall=async()=>{
+    if(!open)return;
+    if(!window.confirm('Roll each investor’s this-call amount into their called-to-date? This updates investor commitments and can only be done once.'))return;
+    setApplying(true);setErr('');setMsg('');
+    try{await api.applyCapCall(entityId,open.call.id);setMsg('Applied to called-to-date.');await openCall(open.call.id);loadList();}
+    catch(e){setErr(e.message);}finally{setApplying(false);}
+  };
+
+  const setCfgField=(k,v)=>setCfg(c=>({...c,[k]:v}));
+  const setWire=(i,field,v)=>setCfg(c=>{const wire=(c.wire||[]).map((w,idx)=>idx===i?{...w,[field]:v}:w);return{...c,wire};});
+
+  // Calc table (used for both preview and a saved call)
+  const calcTable=(data,withNotice)=>{
+    const lines=data.lines||[];const totals=data.totals||{};
+    return(<div style={{...scrollBox(),marginBottom:16}} className='cl-scroll'>
+      <table style={S.table}>
+        <thead><tr>
+          <th style={S.th}>Investor</th>
+          <th style={S.thR}>Commitment</th>
+          <th style={S.thR}>Called to Date</th>
+          <th style={S.thR}>Uncalled</th>
+          <th style={S.thR}>Ownership %</th>
+          <th style={S.thR}>This Capital Call</th>
+          <th style={S.thR}>Remaining Uncalled</th>
+          {withNotice&&<th style={S.thC}>Notice</th>}
+        </tr></thead>
+        <tbody>
+          {lines.map((l,i)=>(<tr key={l.id||i}>
+            <td style={S.td}>{l.investor}</td>
+            <td style={S.tdR}>{money(l.commitment_amount)}</td>
+            <td style={S.tdR}>{money(l.called_to_date)}</td>
+            <td style={S.tdR}>{money(l.uncalled_amount)}</td>
+            <td style={S.tdR}>{pct(l.ownership_pct)}</td>
+            <td style={{...S.tdR,fontWeight:600,color:T.textBright}}>{money(l.this_call)}</td>
+            <td style={S.tdR}>{money(l.remaining_uncalled)}</td>
+            {withNotice&&<td style={S.tdC}><button style={S.link} onClick={()=>dl(()=>api.getCapCallNoticePdf(entityId,open.call.id,l.id))}>PDF</button></td>}
+          </tr>))}
+          <tr>
+            <td style={S.tdBold}>Total</td>
+            <td style={{...S.tdBold,textAlign:'right'}}>{money(totals.commitment_amount)}</td>
+            <td style={{...S.tdBold,textAlign:'right'}}>{money(totals.called_to_date)}</td>
+            <td style={{...S.tdBold,textAlign:'right'}}>{money(totals.uncalled_amount)}</td>
+            <td style={{...S.tdBold,textAlign:'right'}}>{pct(1)}</td>
+            <td style={{...S.tdBold,textAlign:'right'}}>{money(totals.this_call)}</td>
+            <td style={{...S.tdBold,textAlign:'right'}}>{money(totals.remaining_uncalled)}</td>
+            {withNotice&&<td style={S.tdBold}></td>}
+          </tr>
+        </tbody>
+      </table>
+    </div>);
+  };
+
+  const cfgText=(label,k,rows)=>(<div style={{marginBottom:12}}>
+    <label style={S.label}>{label}</label>
+    <textarea value={(cfg&&cfg[k])||''} onChange={e=>setCfgField(k,e.target.value)} rows={rows||2} style={{...S.input,resize:'vertical',fontFamily:'inherit'}}/>
+  </div>);
+
+  // ── Detail view for an open call ──
+  if(open){
+    const c=open.call;
+    return(<div>
+      <div style={{display:'flex',alignItems:'center',gap:12,marginBottom:8}}>
+        <button style={S.btnGhost} onClick={closeCall}>&larr; All capital calls</button>
+      </div>
+      <div style={{marginBottom:8}}>
+        <div style={S.h1}>Capital Call #{c.call_number}</div>
+        <div style={S.sub}>{entityName}{c.due_date?(' · due '+c.due_date):''}{c.applied?' · applied to called-to-date':''}</div>
+      </div>
+      {err&&<div style={{...S.err,marginBottom:12}}>{err}</div>}
+      {msg&&<div style={{...S.success,marginBottom:12}}>{msg}</div>}
+
+      <div style={{...S.card}}>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:10,marginBottom:4}}>
+          <div style={S.h2}>Capital call calculation</div>
+          <div style={{display:'flex',gap:8}}>
+            <button style={S.btnExport} onClick={()=>dl(()=>api.getCapCallExcel(entityId,c.id))}>Export Excel</button>
+          </div>
+        </div>
+        <div style={{fontSize:13,color:T.textMuted,marginBottom:12}}>Total called: <strong style={{color:T.textBright}}>${money(c.total_amount)}</strong> · pro-rata by {c.basis==='uncalled'?'remaining uncalled':'committed capital'}</div>
+        {calcTable(open,true)}
+      </div>
+
+      <div style={{...S.card}}>
+        <div style={S.h2}>Approve &amp; prepare notices</div>
+        <div style={{fontSize:12,color:T.textMuted,marginBottom:14}}>Review the wording below (it reproduces the fund notice exactly), then generate an individual notice PDF for every investor. Placeholders fill automatically: <code>{'{fund}'}</code>, <code>{'{investor}'}</code>, <code>{'{amount}'}</code>, <code>{'{due_date}'}</code>.</div>
+        {cfg&&<div>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(240px,1fr))',gap:12}}>
+            <div style={{marginBottom:12}}><label style={S.label}>Delivery line</label><input value={cfg.delivery||''} onChange={e=>setCfgField('delivery',e.target.value)} style={S.input}/></div>
+            <div style={{marginBottom:12}}><label style={S.label}>Sign-off</label><input value={cfg.signoff||''} onChange={e=>setCfgField('signoff',e.target.value)} style={S.input}/></div>
+          </div>
+          {cfgText('Subject heading','heading',1)}
+          {cfgText('Intro paragraph','intro',4)}
+          {cfgText('Amount line','amount_line',2)}
+          {cfgText('Remittance intro','remit_intro',2)}
+          {cfgText('Contact line','contact',2)}
+          <div style={{marginTop:6,marginBottom:10}}>
+            <label style={S.label}>Wire instructions</label>
+            <table style={{width:'100%',borderCollapse:'collapse'}}>
+              <tbody>
+                {(cfg.wire||[]).map((w,i)=>(<tr key={i}>
+                  <td style={{padding:'3px 6px 3px 0',width:180}}><input value={w.label||''} onChange={e=>setWire(i,'label',e.target.value)} style={{...S.inputSm,width:'100%'}}/></td>
+                  <td style={{padding:'3px 0'}}><input value={w.value||''} onChange={e=>setWire(i,'value',e.target.value)} style={{...S.inputSm,width:'100%'}}/></td>
+                </tr>))}
+              </tbody>
+            </table>
+          </div>
+          <div style={{display:'flex',gap:8,marginTop:12,flexWrap:'wrap'}}>
+            <button style={{...S.btnS,opacity:savingCfg?0.6:1}} disabled={savingCfg} onClick={saveCfg}>{savingCfg?'Saving…':'Save wording'}</button>
+            <button style={{...S.btnP,opacity:gen?0.6:1}} disabled={gen} onClick={genNotices}>{gen?'Generating…':'Generate individual notices (ZIP)'}</button>
+            {!c.applied&&<button style={{...S.btnS,marginLeft:'auto',opacity:applying?0.6:1}} disabled={applying} onClick={applyCall}>{applying?'Applying…':'Apply to called-to-date'}</button>}
+          </div>
+        </div>}
+      </div>
+    </div>);
+  }
+
+  // ── List + new-call view ──
+  return(<div>
+    <div style={{marginBottom:8}}>
+      <div style={S.h1}>Capital Calls</div>
+      <div style={S.sub}>Enter a total capital-call amount; CloudLedger allocates it across investors and prepares the calculation and individual notices · {entityName}</div>
+    </div>
+    {err&&<div style={{...S.err,marginBottom:12}}>{err}</div>}
+    {msg&&<div style={{...S.success,marginBottom:12}}>{msg}</div>}
+
+    <div style={{...S.card}}>
+      <div style={S.h2}>New capital call</div>
+      <div style={{display:'flex',gap:12,alignItems:'flex-end',flexWrap:'wrap'}}>
+        <div><label style={S.label}>Total capital call ($)</label><input type='number' value={total} onChange={e=>setTotal(e.target.value)} placeholder='e.g. 500000' style={{...S.input,width:180}}/></div>
+        <div><label style={S.label}>Allocation basis</label><select value={basis} onChange={e=>setBasis(e.target.value)} style={{...S.select,width:210}}><option value='commitment'>Pro-rata by committed capital</option><option value='uncalled'>Pro-rata by remaining uncalled</option></select></div>
+        <div><label style={S.label}>Notice date</label><input type='date' value={callDate} onChange={e=>setCallDate(e.target.value)} style={{...S.input,width:160}}/></div>
+        <div><label style={S.label}>Due date</label><input type='date' value={dueDate} onChange={e=>setDueDate(e.target.value)} style={{...S.input,width:160}}/></div>
+      </div>
+      <div style={{marginTop:12}}><label style={S.label}>Purpose (optional, internal)</label><input value={purpose} onChange={e=>setPurpose(e.target.value)} placeholder='e.g. fund investments and partnership expenses' style={{...S.input,maxWidth:520}}/></div>
+      {busyPrev&&<div style={{fontSize:12,color:T.textMuted,marginTop:12}}>Calculating…</div>}
+      {preview&&<div style={{marginTop:16}}>
+        <div style={{fontSize:13,color:T.textMuted,marginBottom:8}}>Allocation preview — {preview.lines.length} investors, ties to ${money(preview.total_amount)}:</div>
+        {calcTable(preview,false)}
+        <button style={{...S.btnP,opacity:saving?0.6:1}} disabled={saving||!canEdit} onClick={save}>{saving?'Saving…':'Save capital call'}</button>
+      </div>}
+      {!preview&&!busyPrev&&<div style={{fontSize:12,color:T.textMuted,marginTop:12}}>Enter a total amount to see the per-investor allocation.</div>}
+    </div>
+
+    <div style={{...S.card}}>
+      <div style={S.h2}>Saved capital calls</div>
+      {calls===null&&<div style={{fontSize:12,color:T.textMuted}}>Loading…</div>}
+      {calls&&calls.length===0&&<div style={{fontSize:12,color:T.textMuted}}>No capital calls yet.</div>}
+      {calls&&calls.length>0&&<table style={S.table}>
+        <thead><tr>
+          <th style={S.th}>Call #</th><th style={S.th}>Notice date</th><th style={S.th}>Due date</th>
+          <th style={S.thR}>Total</th><th style={S.th}>Basis</th><th style={S.th}>Status</th><th style={S.thC}>Actions</th>
+        </tr></thead>
+        <tbody>
+          {calls.map(c=>(<tr key={c.id}>
+            <td style={S.td}>#{c.call_number}</td>
+            <td style={S.td}>{c.call_date||'—'}</td>
+            <td style={S.td}>{c.due_date||'—'}</td>
+            <td style={S.tdR}>{money(c.total_amount)}</td>
+            <td style={S.td}>{c.basis==='uncalled'?'Uncalled':'Commitment'}</td>
+            <td style={S.td}>{c.applied?'Applied':(c.status||'draft')}</td>
+            <td style={S.tdC}>
+              <button style={S.link} onClick={()=>openCall(c.id)}>Open</button>
+              <span style={{color:T.textDim,margin:'0 8px'}}>|</span>
+              <button style={{...S.link,color:T.red}} onClick={()=>del(c.id)}>Delete</button>
+            </td>
+          </tr>))}
+        </tbody>
+      </table>}
+    </div>
+  </div>);
+}
 
 // ═══ Spreadsheet Editor Modal ═══
 function SpreadsheetEditorModal({ file, onClose, onSaved }) {

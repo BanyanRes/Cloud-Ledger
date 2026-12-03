@@ -1,0 +1,638 @@
+// ═══════════════════════════════════════════════════════════════════════════
+// Capital Calls — CLRF workpaper (County Line Rail Fund I, LP)
+//
+// Lets the user enter a total capital-call amount for the fund. CloudLedger
+// allocates it across the fund's investors pro-rata (by committed capital, or by
+// remaining uncalled) and builds an auditable capital-call calculation that
+// exports to Excel showing, per investor, Commitment / Called to Date / Uncalled
+// / this call / remaining uncalled. Once the user approves and supplies the
+// notice wording, CloudLedger renders an individual capital-call notice PDF for
+// each investor — on the fund's letterhead with the County Line Rail logo, in the
+// exact format of the fund administrator's notices — bundled as a ZIP (or one at
+// a time). Optionally the call can be "applied", rolling each investor's
+// this-call amount into their called-to-date on investor_commitments.
+//
+// Data is informational only; nothing posts to the GL. Investor commitments come
+// from the investor_commitments table (class-tagged, kind='investor').
+//
+// Routes are Accountant-accessible (requireRole('Admin','Accountant')).
+// No third-party services: Excel via ExcelJS, PDF via pdf-lib, ZIP via JSZip.
+// ═══════════════════════════════════════════════════════════════════════════
+const path = require('path');
+const fs = require('fs');
+const ExcelJS = require('exceljs');
+const JSZip = require('jszip');
+const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
+
+const DEFAULT_LOGO = path.join(__dirname, 'assets', 'county-line-rail-logo.jpg');
+const CUSTOM_LOGO_BASENAME = 'capitalcall_logo';
+
+// ── schema (self-contained; informational, never posts to GL) ────────────────
+function ensureSchema(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS capital_calls (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+      call_number INTEGER,
+      call_date TEXT,
+      due_date TEXT,
+      total_amount REAL NOT NULL DEFAULT 0,
+      basis TEXT NOT NULL DEFAULT 'commitment',
+      purpose TEXT,
+      notice_config TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'draft',
+      applied INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT, updated_at TEXT,
+      created_by INTEGER, created_by_name TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_capcall_entity ON capital_calls(entity_id);
+    CREATE TABLE IF NOT EXISTS capital_call_lines (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      call_id INTEGER NOT NULL REFERENCES capital_calls(id) ON DELETE CASCADE,
+      class_id INTEGER,
+      investor TEXT NOT NULL,
+      commitment_amount REAL NOT NULL DEFAULT 0,
+      called_to_date REAL NOT NULL DEFAULT 0,
+      this_call REAL NOT NULL DEFAULT 0,
+      sort_order INTEGER DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_capcall_lines_call ON capital_call_lines(call_id);
+  `);
+}
+
+// ── helpers ──────────────────────────────────────────────────────────────────
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+function safeName(s) {
+  return String(s || '').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+// Parse a YYYY-MM-DD (or ISO) date as a calendar date and format as "September 27, 2024".
+function formatLongDate(s) {
+  if (!s) return '';
+  const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  let y, mo, d;
+  if (m) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+  else { const dt = new Date(s); if (isNaN(dt)) return String(s); y = dt.getFullYear(); mo = dt.getMonth() + 1; d = dt.getDate(); }
+  const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  return MONTHS[mo - 1] + ' ' + d + ', ' + y;
+}
+
+const fmtMoney = (n) => '$' + (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// Pull the fund's investor commitments (the supporting data for the calc).
+function loadInvestors(db, eid) {
+  const rows = db.prepare(`
+    SELECT ic.class_id, c.name AS investor, ic.commitment_amount, ic.called_amount
+    FROM investor_commitments ic JOIN dim_classes c ON c.id = ic.class_id
+    WHERE ic.entity_id = ? ORDER BY c.name
+  `).all(eid);
+  return rows.map(r => ({
+    class_id: r.class_id,
+    investor: r.investor,
+    commitment_amount: round2(r.commitment_amount),
+    called_to_date: round2(r.called_amount),
+  }));
+}
+
+// Penny-accurate pro-rata allocation. Weights by committed capital (default) or
+// by remaining uncalled. Largest-remainder method so the per-investor amounts sum
+// EXACTLY to the entered total (no rounding leakage).
+function allocate(investors, total, basis) {
+  const cents = Math.round((Number(total) || 0) * 100);
+  const weights = investors.map(i => basis === 'uncalled'
+    ? Math.max(round2(i.commitment_amount - i.called_to_date), 0)
+    : Math.max(i.commitment_amount, 0));
+  const totalW = weights.reduce((a, b) => a + b, 0);
+  if (totalW <= 0 || cents === 0) return investors.map(() => 0);
+  const raw = weights.map(w => (w / totalW) * cents);
+  const floorC = raw.map(r => Math.floor(r));
+  let allocated = floorC.reduce((a, b) => a + b, 0);
+  let remainder = cents - allocated; // whole extra cents to hand out
+  const order = raw.map((r, i) => ({ i, frac: r - Math.floor(r), w: weights[i] }))
+    .sort((a, b) => (b.frac - a.frac) || (b.w - a.w));
+  for (let k = 0; k < remainder && order.length; k++) floorC[order[k % order.length].i] += 1;
+  return floorC.map(c => c / 100);
+}
+
+// Build the computed calc rows + totals for a given total/basis.
+function computeCalc(db, eid, total, basis) {
+  const investors = loadInvestors(db, eid);
+  const alloc = allocate(investors, total, basis);
+  const totalCommit = round2(investors.reduce((s, i) => s + i.commitment_amount, 0));
+  const lines = investors.map((i, idx) => {
+    const this_call = alloc[idx];
+    const uncalled = round2(i.commitment_amount - i.called_to_date);
+    return {
+      class_id: i.class_id,
+      investor: i.investor,
+      commitment_amount: i.commitment_amount,
+      called_to_date: i.called_to_date,
+      uncalled_amount: uncalled,
+      ownership_pct: totalCommit ? i.commitment_amount / totalCommit : 0,
+      this_call,
+      remaining_uncalled: round2(uncalled - this_call),
+    };
+  });
+  const totals = {
+    commitment_amount: totalCommit,
+    called_to_date: round2(lines.reduce((s, l) => s + l.called_to_date, 0)),
+    uncalled_amount: round2(lines.reduce((s, l) => s + l.uncalled_amount, 0)),
+    this_call: round2(lines.reduce((s, l) => s + l.this_call, 0)),
+    remaining_uncalled: round2(lines.reduce((s, l) => s + l.remaining_uncalled, 0)),
+  };
+  return { lines, totals, total_commitment: totalCommit };
+}
+
+// Default notice wording — reproduces the fund administrator's notice exactly.
+// Placeholders: {fund} {due_date} {amount} {investor}.
+function defaultNoticeConfig(fundName) {
+  return {
+    delivery: 'VIA ELECTRONIC DELIVERY',
+    heading: '{fund} capital call due {due_date}',
+    intro: 'Pursuant to Article IV of the {fund} limited partnership agreement, please be advised that the general partner, on behalf of the partnership, is calling a portion of your committed capital. This capital call is due {due_date}. The funds from this contribution will be used to make investments and pay partnership expenses.',
+    amount_line: 'Your cash contribution to be submitted to the partnership for this capital call is {amount}.',
+    remit_intro: 'Please remit payment by wire transfer in US Dollars by the close of business on {due_date} in accordance with the instructions provided below:',
+    wire: [
+      { label: 'Bank:', value: 'MapleMarkBank' },
+      { label: 'Bank Address:', value: '4143 Maple Avenue, Suite 100 Dallas, TX 75219' },
+      { label: 'Routing & transit:', value: '111026135' },
+      { label: 'For credit of:', value: fundName || 'County Line Rail Fund I, LP' },
+      { label: 'Beneficiary address:', value: '535 W 20th St Ste 250, Houston, TX 77008' },
+      { label: 'Credit account:', value: '10033520' },
+    ],
+    contact: 'If you have any questions about this capital call, please do not hesitate to contact our CAO, Jimmy Yun at jyun@banyanres.com',
+    signoff: 'Regards,',
+  };
+}
+
+function mergeNoticeConfig(fundName, stored) {
+  const d = defaultNoticeConfig(fundName);
+  if (!stored || typeof stored !== 'object') return d;
+  const out = { ...d, ...stored };
+  if (!Array.isArray(out.wire) || !out.wire.length) out.wire = d.wire;
+  return out;
+}
+
+function subst(tmpl, vars) {
+  return String(tmpl == null ? '' : tmpl).replace(/\{(fund|due_date|amount|investor)\}/g, (_, k) => vars[k] != null ? vars[k] : '');
+}
+
+function resolveLogo(templatesDir) {
+  if (templatesDir) {
+    for (const ext of ['png', 'jpg', 'jpeg']) {
+      const p = path.join(templatesDir, CUSTOM_LOGO_BASENAME + '.' + ext);
+      if (fs.existsSync(p)) return p;
+    }
+  }
+  return DEFAULT_LOGO;
+}
+function isPng(buf) { return buf && buf.length > 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47; }
+
+// ── PDF notice builder (pdf-lib) ─────────────────────────────────────────────
+// Renders one investor's capital-call notice, matching the fund administrator's
+// format: centered logo, date, addressee + delivery, bold subject, body
+// paragraphs, wire-instruction block, contact line and sign-off.
+async function buildNoticePdf(logoBuf, cfg, vars) {
+  const pdf = await PDFDocument.create();
+  const W = 612, H = 792;
+  const L = 72, R = W - 72;
+  const CW = R - L;
+  const page = pdf.addPage([W, H]);
+  const helv = await pdf.embedFont(StandardFonts.Helvetica);
+  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const black = rgb(0, 0, 0);
+  const size = 11, lh = 15.5;
+
+  // Logo, centered near the top (small circular mark like the sample).
+  let img;
+  try { img = isPng(logoBuf) ? await pdf.embedPng(logoBuf) : await pdf.embedJpg(logoBuf); }
+  catch { img = null; }
+  let y = H - 50;
+  if (img) {
+    const logoW = 70;
+    const logoH = logoW * (img.height / img.width);
+    page.drawImage(img, { x: (W - logoW) / 2, y: y - logoH, width: logoW, height: logoH });
+    y = y - logoH - 30;
+  } else {
+    y = H - 90;
+  }
+
+  const wrap = (font, fsize, text, maxW) => {
+    const words = String(text == null ? '' : text).split(/\s+/).filter(Boolean);
+    const lines = [];
+    let cur = '';
+    for (const w of words) {
+      const test = cur ? cur + ' ' + w : w;
+      if (font.widthOfTextAtSize(test, fsize) > maxW && cur) { lines.push(cur); cur = w; }
+      else cur = test;
+    }
+    if (cur) lines.push(cur);
+    return lines.length ? lines : [''];
+  };
+  const para = (text, font = helv, fsize = size, gapAfter = lh) => {
+    for (const ln of wrap(font, fsize, text, CW)) {
+      page.drawText(ln, { x: L, y, size: fsize, font, color: black });
+      y -= lh;
+    }
+    y -= (gapAfter - lh);
+  };
+  const blank = (h = lh) => { y -= h; };
+
+  // Amount line with the dollar figure in bold, wrapped across the two fonts.
+  const amountLine = (text) => {
+    const runs = [];
+    const parts = String(text).split(/(\{amount\})/);
+    for (const p of parts) {
+      if (p === '{amount}') runs.push({ t: vars.amount, f: bold });
+      else if (p) for (const w of p.split(/(\s+)/)) if (w) runs.push({ t: w, f: helv });
+    }
+    // Build word tokens that carry their font, then wrap.
+    const tokens = [];
+    for (const r of runs) {
+      if (/^\s+$/.test(r.t)) { tokens.push({ t: ' ', f: r.f, space: true }); }
+      else tokens.push({ t: r.t, f: r.f });
+    }
+    let lineTokens = [];
+    const flush = () => {
+      let x = L;
+      for (const tk of lineTokens) {
+        page.drawText(tk.t, { x, y, size, font: tk.f, color: black });
+        x += tk.f.widthOfTextAtSize(tk.t, size);
+      }
+      y -= lh; lineTokens = [];
+    };
+    const widthOf = (toks) => toks.reduce((s, tk) => s + tk.f.widthOfTextAtSize(tk.t, size), 0);
+    for (const tk of tokens) {
+      const trial = lineTokens.concat([tk]);
+      if (widthOf(trial) > CW && lineTokens.length) { flush(); if (!tk.space) lineTokens.push(tk); }
+      else lineTokens.push(tk);
+    }
+    if (lineTokens.length) flush();
+  };
+
+  // Date
+  para(formatLongDate(vars.call_date), helv, size, lh);
+  blank();
+  // Addressee + delivery
+  page.drawText(vars.investor || '', { x: L, y, size, font: helv, color: black }); y -= lh;
+  if (cfg.delivery) { page.drawText(cfg.delivery, { x: L, y, size, font: helv, color: black }); y -= lh; }
+  blank();
+  // Subject (bold)
+  para(subst(cfg.heading, vars), bold, size, lh);
+  blank();
+  // Intro
+  para(subst(cfg.intro, vars));
+  blank();
+  // Amount line (bold amount)
+  amountLine(cfg.amount_line || '');
+  blank();
+  // Remit intro
+  para(subst(cfg.remit_intro, vars));
+  blank();
+  // Wire block — label column + value column, aligned; values wrap under column.
+  const labelW = 150;
+  const valX = L + labelW;
+  const valW = R - valX;
+  for (const row of (cfg.wire || [])) {
+    const vlines = wrap(helv, size, row.value, valW);
+    page.drawText(String(row.label || ''), { x: L, y, size, font: helv, color: black });
+    vlines.forEach((vl, idx) => {
+      page.drawText(vl, { x: valX, y, size, font: helv, color: black });
+      if (idx < vlines.length - 1) y -= lh;
+    });
+    y -= lh;
+  }
+  blank();
+  // Contact
+  para(subst(cfg.contact, vars));
+  blank();
+  // Sign-off
+  page.drawText(cfg.signoff || 'Regards,', { x: L, y, size, font: helv, color: black });
+
+  return Buffer.from(await pdf.save());
+}
+
+// ── Excel calc builder (ExcelJS) ─────────────────────────────────────────────
+// Auditable: derived columns (Uncalled, Ownership %, Remaining) and all column
+// totals are live Excel formulas; the per-investor allocation ties to the entered
+// total by construction (shown in a tie-out check). Columns are sized wide enough
+// that no value is cut off.
+async function buildCalcWorkbook(fundName, call, calc) {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'CloudLedger';
+  const ws = wb.addWorksheet('Capital Call');
+  const NAVY = 'FF2B3A55', GOLD = 'FFC9A227', LIGHT = 'FFF2F4F7';
+  const money = '#,##0.00;(#,##0.00)';
+  const pct = '0.0000%';
+
+  const nf = (c) => { c.numFmt = money; };
+  const bld = (c) => { c.font = { bold: true }; };
+
+  ws.columns = [
+    { key: 'investor', width: 42 },
+    { key: 'commit', width: 20 },
+    { key: 'called', width: 20 },
+    { key: 'uncalled', width: 20 },
+    { key: 'own', width: 14 },
+    { key: 'thiscall', width: 20 },
+    { key: 'remain', width: 20 },
+  ];
+
+  // Title block
+  ws.mergeCells('A1:G1');
+  const t1 = ws.getCell('A1');
+  t1.value = fundName + ' — Capital Call';
+  t1.font = { bold: true, size: 15, color: { argb: NAVY } };
+  ws.getRow(1).height = 22;
+
+  ws.mergeCells('A2:G2');
+  const sub = ws.getCell('A2');
+  const parts = [];
+  if (call.call_number) parts.push('Call #' + call.call_number);
+  if (call.call_date) parts.push('Notice date ' + formatLongDate(call.call_date));
+  if (call.due_date) parts.push('Due ' + formatLongDate(call.due_date));
+  parts.push('Basis: pro-rata by ' + (call.basis === 'uncalled' ? 'remaining uncalled' : 'committed capital'));
+  sub.value = parts.join('   •   ');
+  sub.font = { size: 10, color: { argb: 'FF64748B' } };
+
+  // Input: total capital call
+  ws.getCell('A4').value = 'Total Capital Call';
+  bld(ws.getCell('A4'));
+  const totalCell = ws.getCell('B4');
+  totalCell.value = round2(call.total_amount);
+  nf(totalCell); totalCell.font = { bold: true, size: 12, color: { argb: NAVY } };
+
+  // Header row
+  const HR = 6;
+  const headers = ['Investor', 'Commitment', 'Called to Date', 'Uncalled', 'Ownership %', 'This Capital Call', 'Remaining Uncalled'];
+  const hr = ws.getRow(HR);
+  headers.forEach((h, i) => {
+    const c = hr.getCell(i + 1);
+    c.value = h;
+    c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } };
+    c.alignment = { vertical: 'middle', horizontal: i === 0 ? 'left' : 'right', wrapText: true };
+    c.border = { bottom: { style: 'thin', color: { argb: GOLD } } };
+  });
+  hr.height = 28;
+
+  const first = HR + 1;
+  const lines = calc.lines;
+  lines.forEach((l, idx) => {
+    const r = first + idx;
+    const row = ws.getRow(r);
+    row.getCell(1).value = l.investor;
+    row.getCell(2).value = l.commitment_amount; nf(row.getCell(2));
+    row.getCell(3).value = l.called_to_date; nf(row.getCell(3));
+    row.getCell(4).value = { formula: `B${r}-C${r}` }; nf(row.getCell(4));              // Uncalled
+    row.getCell(6).value = l.this_call; nf(row.getCell(6));                             // This Call (ties to total)
+    row.getCell(7).value = { formula: `D${r}-F${r}` }; nf(row.getCell(7));              // Remaining uncalled
+    if (idx % 2 === 1) for (let c = 1; c <= 7; c++) row.getCell(c).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: LIGHT } };
+  });
+  const last = first + lines.length - 1;
+  // Ownership % as a formula tied to the commitment total (set after total row known).
+
+  // Totals row
+  const TR = last + 1;
+  const tr = ws.getRow(TR);
+  tr.getCell(1).value = 'Total'; bld(tr.getCell(1));
+  tr.getCell(2).value = { formula: `SUM(B${first}:B${last})` }; nf(tr.getCell(2)); bld(tr.getCell(2));
+  tr.getCell(3).value = { formula: `SUM(C${first}:C${last})` }; nf(tr.getCell(3)); bld(tr.getCell(3));
+  tr.getCell(4).value = { formula: `SUM(D${first}:D${last})` }; nf(tr.getCell(4)); bld(tr.getCell(4));
+  tr.getCell(5).value = { formula: `SUM(E${first}:E${last})` }; tr.getCell(5).numFmt = pct; bld(tr.getCell(5));
+  tr.getCell(6).value = { formula: `SUM(F${first}:F${last})` }; nf(tr.getCell(6)); bld(tr.getCell(6));
+  tr.getCell(7).value = { formula: `SUM(G${first}:G${last})` }; nf(tr.getCell(7)); bld(tr.getCell(7));
+  for (let c = 1; c <= 7; c++) tr.getCell(c).border = { top: { style: 'thin', color: { argb: NAVY } }, bottom: { style: 'double', color: { argb: NAVY } } };
+
+  // Ownership % formulas now that the commitment total cell (B<TR>) is known.
+  lines.forEach((l, idx) => {
+    const r = first + idx;
+    const c = ws.getRow(r).getCell(5);
+    c.value = { formula: `IF($B$${TR}=0,0,B${r}/$B$${TR})` };
+    c.numFmt = pct;
+    if (idx % 2 === 1) c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: LIGHT } };
+  });
+
+  // Tie-out check: entered total vs. sum of this-call amounts.
+  const CK = TR + 2;
+  ws.getCell(`A${CK}`).value = 'Tie-out: entered total − allocated';
+  ws.getCell(`A${CK}`).font = { italic: true, color: { argb: 'FF64748B' } };
+  const ck = ws.getCell(`B${CK}`);
+  ck.value = { formula: `B4-F${TR}` };
+  nf(ck);
+  ck.font = { italic: true, color: { argb: 'FF64748B' } };
+
+  // Right-align numeric columns across the body.
+  for (let r = first; r <= TR; r++) for (let c = 2; c <= 7; c++) ws.getRow(r).getCell(c).alignment = { horizontal: 'right' };
+
+  const buf = await wb.xlsx.writeBuffer();
+  return Buffer.from(buf);
+}
+
+// ── routes ───────────────────────────────────────────────────────────────────
+function registerCapitalCallRoutes(app, ctx) {
+  const { db, auth, requireEntityAccess, requireRole } = ctx;
+  const templatesDir = ctx.templatesDir;
+  ensureSchema(db);
+
+  const roles = requireRole('Admin', 'Accountant');
+  const entAccess = requireEntityAccess ? requireEntityAccess() : (req, res, next) => next();
+
+  const getEntity = (eid) => db.prepare('SELECT id, name, code FROM entities WHERE id = ?').get(eid);
+
+  // Live calculation preview (no persistence). Drives the on-screen calc table.
+  app.post('/api/entities/:eid/capital-calls/preview', auth, entAccess, roles, (req, res) => {
+    const eid = req.params.eid;
+    const total = Number(req.body.total_amount || 0);
+    const basis = req.body.basis === 'uncalled' ? 'uncalled' : 'commitment';
+    const calc = computeCalc(db, eid, total, basis);
+    res.json({ entity_id: parseInt(eid), total_amount: round2(total), basis, ...calc });
+  });
+
+  // List saved calls for the entity.
+  app.get('/api/entities/:eid/capital-calls', auth, entAccess, roles, (req, res) => {
+    const rows = db.prepare(`SELECT id, call_number, call_date, due_date, total_amount, basis, status, applied, purpose, created_at, created_by_name
+      FROM capital_calls WHERE entity_id = ? ORDER BY COALESCE(call_date,'') DESC, id DESC`).all(req.params.eid);
+    res.json({ calls: rows });
+  });
+
+  // Create & persist a call (snapshots the per-investor allocation).
+  app.post('/api/entities/:eid/capital-calls', auth, entAccess, roles, (req, res) => {
+    const eid = parseInt(req.params.eid);
+    const b = req.body || {};
+    const total = Number(b.total_amount || 0);
+    if (!(total > 0)) return res.status(400).json({ error: 'Enter a total capital call amount greater than zero.' });
+    const basis = b.basis === 'uncalled' ? 'uncalled' : 'commitment';
+    const calc = computeCalc(db, eid, total, basis);
+    if (!calc.lines.length) return res.status(400).json({ error: 'This fund has no investor commitments to allocate against. Add investor commitments first.' });
+    const now = new Date().toISOString();
+    const maxNo = db.prepare('SELECT MAX(call_number) AS n FROM capital_calls WHERE entity_id = ?').get(eid);
+    const callNumber = Number.isFinite(b.call_number) ? b.call_number : ((maxNo && maxNo.n ? maxNo.n : 0) + 1);
+    const ent = getEntity(eid);
+    const noticeCfg = mergeNoticeConfig(ent && ent.name, b.notice_config);
+    const info = db.prepare(`INSERT INTO capital_calls
+      (entity_id, call_number, call_date, due_date, total_amount, basis, purpose, notice_config, status, applied, created_at, updated_at, created_by, created_by_name)
+      VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?,?)`).run(
+      eid, callNumber, b.call_date || null, b.due_date || null, round2(total), basis,
+      b.purpose || null, JSON.stringify(noticeCfg), b.status || 'draft', now, now,
+      (req.user && req.user.id) || null, (req.user && req.user.name) || null);
+    const callId = info.lastInsertRowid;
+    const ins = db.prepare(`INSERT INTO capital_call_lines (call_id, class_id, investor, commitment_amount, called_to_date, this_call, sort_order) VALUES (?,?,?,?,?,?,?)`);
+    const tx = db.transaction(() => { calc.lines.forEach((l, i) => ins.run(callId, l.class_id, l.investor, l.commitment_amount, l.called_to_date, l.this_call, i)); });
+    tx();
+    res.json({ id: callId, call_number: callNumber });
+  });
+
+  // Load a saved call with its snapshotted lines (recomputed derived columns).
+  function loadCall(eid, id) {
+    const call = db.prepare('SELECT * FROM capital_calls WHERE id = ? AND entity_id = ?').get(id, eid);
+    if (!call) return null;
+    const rawLines = db.prepare('SELECT * FROM capital_call_lines WHERE call_id = ? ORDER BY sort_order, id').all(id);
+    const totalCommit = round2(rawLines.reduce((s, l) => s + l.commitment_amount, 0));
+    const lines = rawLines.map(l => {
+      const uncalled = round2(l.commitment_amount - l.called_to_date);
+      return {
+        id: l.id, class_id: l.class_id, investor: l.investor,
+        commitment_amount: round2(l.commitment_amount), called_to_date: round2(l.called_to_date),
+        uncalled_amount: uncalled, ownership_pct: totalCommit ? l.commitment_amount / totalCommit : 0,
+        this_call: round2(l.this_call), remaining_uncalled: round2(uncalled - l.this_call),
+      };
+    });
+    const totals = {
+      commitment_amount: totalCommit,
+      called_to_date: round2(lines.reduce((s, l) => s + l.called_to_date, 0)),
+      uncalled_amount: round2(lines.reduce((s, l) => s + l.uncalled_amount, 0)),
+      this_call: round2(lines.reduce((s, l) => s + l.this_call, 0)),
+      remaining_uncalled: round2(lines.reduce((s, l) => s + l.remaining_uncalled, 0)),
+    };
+    let notice_config; try { notice_config = JSON.parse(call.notice_config || '{}'); } catch { notice_config = {}; }
+    const ent = getEntity(eid);
+    return { call, lines, totals, total_commitment: totalCommit, notice_config: mergeNoticeConfig(ent && ent.name, notice_config), fund_name: ent && ent.name };
+  }
+
+  app.get('/api/entities/:eid/capital-calls/:id', auth, entAccess, roles, (req, res) => {
+    const data = loadCall(parseInt(req.params.eid), parseInt(req.params.id));
+    if (!data) return res.status(404).json({ error: 'Capital call not found' });
+    res.json(data);
+  });
+
+  // Update a call. Changing amount/basis re-snapshots the allocation.
+  app.patch('/api/entities/:eid/capital-calls/:id', auth, entAccess, roles, (req, res) => {
+    const eid = parseInt(req.params.eid), id = parseInt(req.params.id);
+    const call = db.prepare('SELECT * FROM capital_calls WHERE id = ? AND entity_id = ?').get(id, eid);
+    if (!call) return res.status(404).json({ error: 'Capital call not found' });
+    const b = req.body || {};
+    const now = new Date().toISOString();
+    const ent = getEntity(eid);
+    const total = b.total_amount !== undefined ? Number(b.total_amount) : call.total_amount;
+    const basis = b.basis !== undefined ? (b.basis === 'uncalled' ? 'uncalled' : 'commitment') : call.basis;
+    const reallocate = (b.total_amount !== undefined && Number(b.total_amount) !== call.total_amount) || (b.basis !== undefined && basis !== call.basis);
+    let noticeCfg = call.notice_config;
+    if (b.notice_config !== undefined) noticeCfg = JSON.stringify(mergeNoticeConfig(ent && ent.name, b.notice_config));
+    db.prepare(`UPDATE capital_calls SET call_number=?, call_date=?, due_date=?, total_amount=?, basis=?, purpose=?, notice_config=?, status=?, updated_at=? WHERE id=? AND entity_id=?`).run(
+      b.call_number !== undefined ? b.call_number : call.call_number,
+      b.call_date !== undefined ? (b.call_date || null) : call.call_date,
+      b.due_date !== undefined ? (b.due_date || null) : call.due_date,
+      round2(total), basis,
+      b.purpose !== undefined ? (b.purpose || null) : call.purpose,
+      noticeCfg,
+      b.status !== undefined ? b.status : call.status,
+      now, id, eid);
+    if (reallocate) {
+      const calc = computeCalc(db, eid, total, basis);
+      db.prepare('DELETE FROM capital_call_lines WHERE call_id = ?').run(id);
+      const ins = db.prepare(`INSERT INTO capital_call_lines (call_id, class_id, investor, commitment_amount, called_to_date, this_call, sort_order) VALUES (?,?,?,?,?,?,?)`);
+      const tx = db.transaction(() => { calc.lines.forEach((l, i) => ins.run(id, l.class_id, l.investor, l.commitment_amount, l.called_to_date, l.this_call, i)); });
+      tx();
+    }
+    res.json({ success: true, reallocated: reallocate });
+  });
+
+  app.delete('/api/entities/:eid/capital-calls/:id', auth, entAccess, roles, (req, res) => {
+    db.prepare('DELETE FROM capital_calls WHERE id = ? AND entity_id = ?').run(req.params.id, req.params.eid);
+    res.json({ success: true });
+  });
+
+  // Apply the call: roll each investor's this-call into called-to-date on
+  // investor_commitments (one-way; guarded so it only applies once).
+  app.post('/api/entities/:eid/capital-calls/:id/apply', auth, entAccess, roles, (req, res) => {
+    const eid = parseInt(req.params.eid), id = parseInt(req.params.id);
+    const call = db.prepare('SELECT * FROM capital_calls WHERE id = ? AND entity_id = ?').get(id, eid);
+    if (!call) return res.status(404).json({ error: 'Capital call not found' });
+    if (call.applied) return res.status(409).json({ error: 'This capital call has already been applied to called-to-date.' });
+    const lines = db.prepare('SELECT * FROM capital_call_lines WHERE call_id = ?').all(id);
+    const now = new Date().toISOString();
+    const upd = db.prepare('UPDATE investor_commitments SET called_amount = called_amount + ?, updated_at = ? WHERE entity_id = ? AND class_id = ?');
+    const tx = db.transaction(() => {
+      for (const l of lines) if (l.class_id) upd.run(l.this_call, now, eid, l.class_id);
+      db.prepare('UPDATE capital_calls SET applied = 1, status = ?, updated_at = ? WHERE id = ?').run('applied', now, id);
+    });
+    tx();
+    res.json({ success: true });
+  });
+
+  // Excel export of the calc.
+  app.get('/api/entities/:eid/capital-calls/:id/calc.xlsx', auth, entAccess, roles, async (req, res) => {
+    try {
+      const data = loadCall(parseInt(req.params.eid), parseInt(req.params.id));
+      if (!data) return res.status(404).json({ error: 'Capital call not found' });
+      const buf = await buildCalcWorkbook(data.fund_name || 'Fund', data.call, { lines: data.lines, totals: data.totals });
+      const fn = safeName((data.fund_name || 'Fund') + ' - Capital Call' + (data.call.due_date ? ' ' + data.call.due_date : '') + ' - Calculation') + '.xlsx';
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', 'attachment; filename="' + fn + '"');
+      res.send(buf);
+    } catch (e) { res.status(500).json({ error: e.message || 'Excel export failed' }); }
+  });
+
+  function noticeVars(data, line) {
+    return {
+      fund: data.fund_name || '',
+      investor: line.investor,
+      amount: fmtMoney(line.this_call),
+      call_date: data.call.call_date,
+      due_date: formatLongDate(data.call.due_date),
+    };
+  }
+
+  // One investor's notice PDF.
+  app.get('/api/entities/:eid/capital-calls/:id/notices/:lineId.pdf', auth, entAccess, roles, async (req, res) => {
+    try {
+      const data = loadCall(parseInt(req.params.eid), parseInt(req.params.id));
+      if (!data) return res.status(404).json({ error: 'Capital call not found' });
+      const line = data.lines.find(l => l.id === parseInt(req.params.lineId));
+      if (!line) return res.status(404).json({ error: 'Investor not found on this call' });
+      const logoBuf = fs.readFileSync(resolveLogo(templatesDir));
+      const pdfBuf = await buildNoticePdf(logoBuf, data.notice_config, noticeVars(data, line));
+      const fn = safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + line.investor) + '.pdf';
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', 'attachment; filename="' + fn + '"');
+      res.send(pdfBuf);
+    } catch (e) { res.status(500).json({ error: e.message || 'Notice generation failed' }); }
+  });
+
+  // All investor notices, one PDF each, bundled as a ZIP.
+  app.get('/api/entities/:eid/capital-calls/:id/notices.zip', auth, entAccess, roles, async (req, res) => {
+    try {
+      const data = loadCall(parseInt(req.params.eid), parseInt(req.params.id));
+      if (!data) return res.status(404).json({ error: 'Capital call not found' });
+      if (!data.lines.length) return res.status(400).json({ error: 'This call has no investor lines.' });
+      const logoBuf = fs.readFileSync(resolveLogo(templatesDir));
+      const zip = new JSZip();
+      const used = {};
+      for (const line of data.lines) {
+        const pdfBuf = await buildNoticePdf(logoBuf, data.notice_config, noticeVars(data, line));
+        let base = safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + line.investor) || 'Notice';
+        if (used[base]) { base = base + ' (' + (++used[base]) + ')'; } else { used[base] = 1; }
+        zip.file(base + '.pdf', pdfBuf);
+      }
+      const content = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+      const fn = safeName((data.fund_name || 'Fund') + ' - Capital Call' + (data.call.due_date ? ' ' + data.call.due_date : '') + ' - Notices') + '.zip';
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="' + fn + '"');
+      res.send(content);
+    } catch (e) { res.status(500).json({ error: e.message || 'Notice bundle failed' }); }
+  });
+}
+
+module.exports = { registerCapitalCallRoutes, computeCalc, allocate, buildNoticePdf, buildCalcWorkbook, defaultNoticeConfig };
