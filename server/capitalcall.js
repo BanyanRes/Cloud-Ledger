@@ -119,7 +119,13 @@ function loadInvestors(db, eid, calledMap) {
     investor: r.investor,
     commitment_amount: round2(r.commitment_amount),
     called_to_date: round2((calledMap && calledMap[r.class_id]) || 0),
-  }));
+  }))
+  // Drop transferred-out / non-member classes: zero commitment AND zero
+  // contributed capital (e.g. Terminal Refrigerating & Warehousing Corp.,
+  // whose interest was transferred to Palmatum HR Illiquid). They would take a
+  // $0 allocation and generate an erroneous $0 notice, so they never belong on
+  // a capital call. PCAP excludes them the same way.
+  .filter(i => !(i.commitment_amount <= 0 && Math.abs(i.called_to_date) < 0.005));
 }
 
 // Penny-accurate pro-rata allocation. Weights by committed capital (default) or
