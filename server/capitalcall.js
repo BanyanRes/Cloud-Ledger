@@ -450,6 +450,25 @@ function registerCapitalCallRoutes(app, ctx) {
     res.json({ entity_id: parseInt(eid), total_amount: round2(total), basis, ...calc });
   });
 
+  // Export the calc straight from the preview (no need to save first). Registered
+  // before the /:id route so Express matches this literal path, not :id.
+  app.get('/api/entities/:eid/capital-calls/preview.xlsx', auth, entAccess, roles, async (req, res) => {
+    try {
+      const eid = parseInt(req.params.eid);
+      const total = Number(req.query.total || 0);
+      const basis = req.query.basis === 'uncalled' ? 'uncalled' : 'commitment';
+      const calc = computeCalc(db, eid, total, basis);
+      if (!calc.lines.length) return res.status(400).json({ error: 'This fund has no investor commitments to allocate against.' });
+      const ent = getEntity(eid);
+      const call = { call_number: null, call_date: req.query.call_date || null, due_date: req.query.due_date || null, total_amount: round2(total), basis };
+      const buf = await buildCalcWorkbook((ent && ent.name) || 'Fund', call, { lines: calc.lines, totals: calc.totals });
+      const fn = safeName(((ent && ent.name) || 'Fund') + ' - Capital Call' + (req.query.due_date ? ' ' + req.query.due_date : '') + ' - Calculation') + '.xlsx';
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', 'attachment; filename="' + fn + '"');
+      res.send(buf);
+    } catch (e) { res.status(500).json({ error: e.message || 'Excel export failed' }); }
+  });
+
   // List saved calls for the entity.
   app.get('/api/entities/:eid/capital-calls', auth, entAccess, roles, (req, res) => {
     const rows = db.prepare(`SELECT id, call_number, call_date, due_date, total_amount, basis, status, applied, purpose, created_at, created_by_name

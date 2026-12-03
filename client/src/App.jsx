@@ -1402,6 +1402,7 @@ function CapitalCalls({entityId,entityName,canEdit=true}){
   const[preview,setPreview]=useState(null);
   const[busyPrev,setBusyPrev]=useState(false);
   const[saving,setSaving]=useState(false);
+  const[busyXl,setBusyXl]=useState(false);
   // Open call
   const[open,setOpen]=useState(null);
   const[busyOpen,setBusyOpen]=useState(false);
@@ -1426,6 +1427,7 @@ function CapitalCalls({entityId,entityName,canEdit=true}){
   },[total,basis,entityId]);
 
   const dl=async(fn)=>{try{const out=await fn();if(!out)return;const url=URL.createObjectURL(out.blob);const a=document.createElement('a');a.href=url;a.download=out.filename;a.click();URL.revokeObjectURL(url);}catch(e){setErr(e.message);}};
+  const exportPreviewXlsx=async()=>{if(!(Number(total)>0))return;setBusyXl(true);setErr('');try{await dl(()=>api.getCapCallPreviewExcel(entityId,Number(total),basis,callDate,dueDate));}finally{setBusyXl(false);}};
 
   const save=async()=>{
     if(!(Number(total)>0)){setErr('Enter a total capital call amount greater than zero.');return;}
@@ -1599,7 +1601,10 @@ function CapitalCalls({entityId,entityName,canEdit=true}){
       {preview&&<div style={{marginTop:16}}>
         <div style={{fontSize:13,color:T.textMuted,marginBottom:8}}>Allocation preview — {preview.lines.length} investors, ties to ${money(preview.total_amount)}:</div>
         {calcTable(preview,false)}
-        <button style={{...S.btnP,opacity:saving?0.6:1}} disabled={saving||!canEdit} onClick={save}>{saving?'Saving…':'Save capital call'}</button>
+        <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+          <button style={{...S.btnP,opacity:saving?0.6:1}} disabled={saving||!canEdit} onClick={save}>{saving?'Saving…':'Save capital call'}</button>
+          <button style={S.btnExport} disabled={busyXl} onClick={exportPreviewXlsx}>{busyXl?'Exporting…':'Export to Excel'}</button>
+        </div>
       </div>}
       {!preview&&!busyPrev&&<div style={{fontSize:12,color:T.textMuted,marginTop:12}}>Enter a total amount to see the per-investor allocation.</div>}
     </div>

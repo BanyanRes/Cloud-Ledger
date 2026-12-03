@@ -394,6 +394,15 @@ export const api = {
   deleteCommitment: (eid, id) => request('/entities/' + eid + '/commitments/' + id, { method: 'DELETE' }),
   // Capital Calls (CLRF workpaper)
   capCallPreview: (eid, total_amount, basis) => request('/entities/' + eid + '/capital-calls/preview', { method: 'POST', body: { total_amount, basis } }),
+  getCapCallPreviewExcel: async (eid, total, basis, callDate, dueDate) => {
+    const token = getToken();
+    const qs = new URLSearchParams({ total: String(total), basis: basis || 'commitment', call_date: callDate || '', due_date: dueDate || '' });
+    const res = await fetch(API_BASE + '/entities/' + eid + '/capital-calls/preview.xlsx?' + qs.toString(), { headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}) } });
+    if (res.status === 401) { clearToken(); window.location.reload(); return null; }
+    if (!res.ok) { let m = ''; try { m = (await res.json()).error; } catch {} throw new Error(m || ('Export failed (HTTP ' + res.status + ')')); }
+    const cd = res.headers.get('content-disposition') || ''; const mm = /filename="([^"]+)"/.exec(cd);
+    return { blob: await res.blob(), filename: mm ? mm[1] : 'Capital Call Calculation.xlsx' };
+  },
   getCapCalls: (eid) => request('/entities/' + eid + '/capital-calls'),
   getCapCall: (eid, id) => request('/entities/' + eid + '/capital-calls/' + id),
   createCapCall: (eid, body) => request('/entities/' + eid + '/capital-calls', { method: 'POST', body }),
