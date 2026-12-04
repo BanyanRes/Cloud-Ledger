@@ -184,7 +184,7 @@ function defaultNoticeConfig(fundName) {
   return {
     delivery: 'VIA ELECTRONIC DELIVERY',
     heading: '{fund} capital call due {due_date}',
-    intro: 'Pursuant to Article IV of the {fund} limited partnership agreement, please be advised that the general partner, on behalf of the partnership, is calling a portion of your committed capital. This capital call is due {due_date}. {purpose}',
+    intro: 'Pursuant to Article IV of the {fund} limited partnership agreement, please be advised that the general partner, on behalf of the partnership, is calling a portion of your committed capital. This capital call is due {due_date}.\n\n{purpose}',
     amount_line: 'Your cash contribution to be submitted to the partnership for this capital call is {amount}.',
     remit_intro: 'Please remit payment by wire transfer in US Dollars by the close of business on {due_date} in accordance with the instructions provided below:',
     wire: [
@@ -315,8 +315,12 @@ async function buildNoticePdf(logoBuf, cfg, vars) {
   // Subject (bold)
   para(subst(cfg.heading, vars), bold, size, lh);
   blank();
-  // Intro
-  para(subst(cfg.intro, vars));
+  // Intro — honor paragraph breaks: a blank line (\n\n) starts a new paragraph,
+  // so the {purpose} use-of-funds wording renders as its own paragraph.
+  subst(cfg.intro, vars).split(/\n[ \t]*\n/).forEach((p, idx, arr) => {
+    if (p.trim()) para(p.trim());
+    if (idx < arr.length - 1) blank();
+  });
   blank();
   // Amount line (bold amount)
   amountLine(cfg.amount_line || '');
