@@ -1410,6 +1410,12 @@ function CapitalCalls({entityId,entityName,canEdit=true}){
   const[savingCfg,setSavingCfg]=useState(false);
   const[gen,setGen]=useState(false);
   const[applying,setApplying]=useState(false);
+  const[recips,setRecips]=useState(null);
+  const[sendCfg,setSendCfg]=useState(null);
+  const[savingR,setSavingR]=useState(false);
+  const[sendingTest,setSendingTest]=useState(false);
+  const[sendingAll,setSendingAll]=useState(false);
+  const[testTo,setTestTo]=useState('');
 
   const loadList=()=>{api.getCapCalls(entityId).then(d=>setCalls(d.calls||[])).catch(e=>setErr(e.message));};
   useEffect(()=>{setCalls(null);setOpen(null);setCfg(null);setPreview(null);setTotal('');setErr('');setMsg('');loadList();},[entityId]);
@@ -1471,6 +1477,40 @@ function CapitalCalls({entityId,entityName,canEdit=true}){
     try{await api.applyCapCall(entityId,open.call.id);setMsg('Applied to called-to-date.');await openCall(open.call.id);loadList();}
     catch(e){setErr(e.message);}finally{setApplying(false);}
   };
+  const loadSend=async()=>{
+    if(!open)return;
+    try{const[s2,r]=await Promise.all([api.getCapCallSettings(entityId),api.getCapCallRecipients(entityId)]);setSendCfg(s2);setRecips(r.recipients||[]);setTestTo((s2&&s2.test_recipients)||'');}
+    catch(e){setErr(e.message);}
+  };
+  useEffect(()=>{ if(open){loadSend();} else {setRecips(null);setSendCfg(null);} },[open?open.call.id:0]);
+  const setRecipField=(cid,k,v)=>setRecips(rs=>(rs||[]).map(r=>r.class_id===cid?{...r,[k]:v}:r));
+  const saveRecips=async()=>{
+    setSavingR(true);setErr('');setMsg('');
+    try{await api.saveCapCallRecipients(entityId,(recips||[]).map(r=>({class_id:r.class_id,email:r.email,cc_email:r.cc_email,contact_name:r.contact_name})));
+      await api.saveCapCallSettings(entityId,{from_mailbox:sendCfg.from_mailbox,from_name:sendCfg.from_name,test_recipients:testTo});
+      setMsg('Investor emails saved.');await loadSend();}
+    catch(e){setErr(e.message);}finally{setSavingR(false);}
+  };
+  const doSendTest=async()=>{
+    const list=(testTo||'').split(/[\s,;]+/).map(x=>x.trim()).filter(Boolean);
+    if(!list.length){setErr('Add at least one test recipient (e.g. Jake, Ben, and you).');return;}
+    setSendingTest(true);setErr('');setMsg('');
+    try{await api.saveCapCallSettings(entityId,{from_mailbox:sendCfg.from_mailbox,from_name:sendCfg.from_name,test_recipients:testTo});
+      const out=await api.sendCapCallTest(entityId,open.call.id,list);
+      if(out.ok)setMsg('Test notice sent to: '+(out.to||[]).join(', '));else setErr('Test send failed: '+out.error);}
+    catch(e){setErr(e.message);}finally{setSendingTest(false);}
+  };
+  const doSendAll=async()=>{
+    const withEmail=(recips||[]).filter(r=>r.email&&r.email.trim()).length;
+    const missing=(recips||[]).length-withEmail;
+    if(!withEmail){setErr('No investor emails on file yet. Add emails and save first.');return;}
+    if(!window.confirm('Send the capital call notice to '+withEmail+' investor'+(withEmail===1?'':'s')+' from '+sendCfg.from_mailbox+'?'+(missing?(' '+missing+' without an email will be skipped.'):'')+' This emails investors directly and cannot be unsent.'))return;
+    setSendingAll(true);setErr('');setMsg('');
+    try{const out=await api.sendCapCallNotices(entityId,open.call.id,{});
+      setMsg('Sent '+out.sent+' · failed '+out.failed+' · skipped '+out.skipped+' (from '+out.from+').');
+      await openCall(open.call.id);await loadSend();}
+    catch(e){setErr(e.message);}finally{setSendingAll(false);}
+  };
 
   const setCfgField=(k,v)=>setCfg(c=>({...c,[k]:v}));
   const setWire=(i,field,v)=>setCfg(c=>{const wire=(c.wire||[]).map((w,idx)=>idx===i?{...w,[field]:v}:w);return{...c,wire};});
@@ -1499,7 +1539,7 @@ function CapitalCalls({entityId,entityName,canEdit=true}){
             <td style={S.tdR}>{pct(l.ownership_pct)}</td>
             <td style={{...S.tdR,fontWeight:600,color:T.textBright}}>{money(l.this_call)}</td>
             <td style={S.tdR}>{money(l.remaining_uncalled)}</td>
-            {withNotice&&<td style={S.tdC}><button style={S.link} onClick={()=>dl(()=>api.getCapCallNoticePdf(entityId,open.call.id,l.id))}>PDF</button></td>}
+            {withNotice&&<td style={S.tdC}><button style={S.link} onClick={()=>dl(()=>api.getCapCallNoticePdf(entityId,open.call.id,l.id))}>PDF</button>{l.email_status&&<div style={{fontSize:10,marginTop:2,color:l.email_status==='sent'?'#16a34a':l.email_status==='failed'?'#dc2626':'#64748b'}}>{l.email_status==='sent'?'✓ sent':l.email_status==='failed'?'✗ failed':l.email_status}</div>}</td>}
           </tr>))}
           <tr>
             <td style={S.tdBold}>Total</td>
@@ -1576,6 +1616,35 @@ function CapitalCalls({entityId,entityName,canEdit=true}){
             {!c.applied&&<button style={{...S.btnS,marginLeft:'auto',opacity:applying?0.6:1}} disabled={applying} onClick={applyCall}>{applying?'Applying…':'Apply to called-to-date'}</button>}
           </div>
         </div>}
+      </div>
+
+      <div style={{...S.card}}>
+        <div style={S.h2}>Email notices to investors</div>
+        {sendCfg&&<div style={{fontSize:12,color:T.textMuted,marginBottom:12}}>Sent from <strong style={{color:T.textBright}}>{sendCfg.from_mailbox}</strong> ({sendCfg.from_tenant} tenant). {sendCfg.graph_configured?'Each investor is emailed their own notice PDF.':<span style={{color:'#d97706'}}>Email isn’t configured for this mailbox yet.</span>}</div>}
+        {recips&&<div style={{...scrollBox(),maxHeight:320,marginBottom:12}} className='cl-scroll'>
+          <table style={S.table}>
+            <thead><tr><th style={S.th}>Investor</th><th style={S.th}>Email</th><th style={S.th}>CC (optional)</th></tr></thead>
+            <tbody>
+              {recips.map(r=>(<tr key={r.class_id}>
+                <td style={S.td}>{r.investor}</td>
+                <td style={S.td}><input value={r.email||''} onChange={e=>setRecipField(r.class_id,'email',e.target.value)} placeholder='investor@example.com' style={{...S.inputSm,width:'100%',minWidth:200}}/></td>
+                <td style={S.td}><input value={r.cc_email||''} onChange={e=>setRecipField(r.class_id,'cc_email',e.target.value)} placeholder='optional' style={{...S.inputSm,width:'100%',minWidth:160}}/></td>
+              </tr>))}
+            </tbody>
+          </table>
+        </div>}
+        <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',marginBottom:14}}>
+          <button style={{...S.btnS,opacity:savingR?0.6:1}} disabled={savingR} onClick={saveRecips}>{savingR?'Saving…':'Save investor emails'}</button>
+          {recips&&<span style={{fontSize:12,color:T.textMuted}}>{recips.filter(r=>r.email&&r.email.trim()).length} of {recips.length} investors have an email</span>}
+        </div>
+        <div style={{borderTop:'1px solid rgba(148,163,184,0.25)',paddingTop:14}}>
+          <div style={{fontSize:12,color:T.textMuted,marginBottom:6}}>Send a test first (comma-separated) — Tom asked for Jake, Ben, and him:</div>
+          <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>
+            <input value={testTo} onChange={e=>setTestTo(e.target.value)} placeholder='JRucker@clrail.com, ben@…, tom@…' style={{...S.input,flex:1,minWidth:300}}/>
+            <button style={{...S.btnS,opacity:sendingTest?0.6:1}} disabled={sendingTest||!sendCfg} onClick={doSendTest}>{sendingTest?'Sending…':'Send test'}</button>
+            <button style={{...S.btnP,opacity:sendingAll?0.6:1}} disabled={sendingAll||!sendCfg} onClick={doSendAll}>{sendingAll?'Sending…':'Send to all investors'}</button>
+          </div>
+        </div>
       </div>
     </div>);
   }

@@ -57,7 +57,30 @@ function ensureSchema(db) {
       sort_order INTEGER DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_capcall_lines_call ON capital_call_lines(call_id);
+    -- Per-investor email contacts (reused across calls), keyed by investor class.
+    CREATE TABLE IF NOT EXISTS capcall_investor_contacts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_id INTEGER NOT NULL,
+      class_id INTEGER NOT NULL,
+      email TEXT,
+      cc_email TEXT,
+      contact_name TEXT,
+      updated_at TEXT,
+      UNIQUE(entity_id, class_id)
+    );
+    -- Per-fund send settings (sending mailbox + test recipients).
+    CREATE TABLE IF NOT EXISTS capcall_settings (
+      entity_id INTEGER PRIMARY KEY,
+      from_mailbox TEXT,
+      from_name TEXT,
+      test_recipients TEXT,
+      updated_at TEXT
+    );
   `);
+  // Per-line email send status (added if the columns don't exist yet).
+  for (const col of ['email_status TEXT', 'email_to TEXT', 'email_cc TEXT', 'email_sent_at TEXT', 'email_error TEXT']) {
+    try { db.exec('ALTER TABLE capital_call_lines ADD COLUMN ' + col); } catch (e) { /* column already exists */ }
+  }
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -468,6 +491,100 @@ async function buildCalcWorkbook(fundName, call, calc) {
   return Buffer.from(buf);
 }
 
+// ── Microsoft Graph mailer (tenant-aware) ────────────────────────────────────
+// County Line Rail notices are sent from Jake Rucker's mailbox (JRucker@clrail.com),
+// which lives in the COUNTY LINE RAIL Microsoft 365 tenant — a different tenant
+// from Banyan. So a clrail.com sender authenticates with the County Line Rail app
+// registration (CLR_MS_* env), while any banyanres.com sender uses the Banyan app
+// (MS_*). Both are app-only (client-credentials) and each is scoped by an Entra
+// Application Access Policy to just its allowed mailbox(es).
+const CLR_DEFAULT_TENANT = 'b4a1c01e-9c28-48d5-9fb2-2e1145985d8f';
+const CLR_DEFAULT_CLIENT = '3af4f20b-6e1c-497b-a56d-83c230a08479';
+
+// Pick the Graph app credentials for a given sending mailbox by its domain.
+function graphCredsForMailbox(mailbox) {
+  const m = String(mailbox || '').toLowerCase();
+  if (m.endsWith('@clrail.com')) {
+    return {
+      tenant: process.env.CLR_MS_TENANT_ID || CLR_DEFAULT_TENANT,
+      client: process.env.CLR_MS_CLIENT_ID || CLR_DEFAULT_CLIENT,
+      secret: process.env.CLR_MS_CLIENT_SECRET,
+      label: 'County Line Rail',
+      secretVar: 'CLR_MS_CLIENT_SECRET',
+    };
+  }
+  return {
+    tenant: process.env.MS_TENANT_ID,
+    client: process.env.MS_CLIENT_ID,
+    secret: process.env.MS_CLIENT_SECRET,
+    label: 'Banyan',
+    secretVar: 'MS_CLIENT_SECRET',
+  };
+}
+function graphConfiguredForMailbox(mailbox) {
+  const c = graphCredsForMailbox(mailbox);
+  return !!(c.tenant && c.client && c.secret);
+}
+// App-only token from the mailbox's own tenant (client-credentials flow).
+async function graphToken(creds) {
+  if (!(creds && creds.tenant && creds.client && creds.secret)) return null;
+  const url = 'https://login.microsoftonline.com/' + encodeURIComponent(creds.tenant) + '/oauth2/v2.0/token';
+  const body = new URLSearchParams({
+    client_id: creds.client,
+    client_secret: creds.secret,
+    scope: 'https://graph.microsoft.com/.default',
+    grant_type: 'client_credentials',
+  });
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+  if (!r.ok) throw new Error('Graph token ' + r.status + ': ' + (await r.text()).slice(0, 200));
+  const j = await r.json();
+  return j.access_token;
+}
+// Send one message as `mailbox` via Graph, with optional PDF attachments.
+// attachments: [{ filename, buffer }]. Saves a copy to the mailbox's Sent Items.
+async function graphSendMail(mailbox, { to, cc, subject, html, attachments }) {
+  const creds = graphCredsForMailbox(mailbox);
+  if (!creds.secret) return { ok: false, reason: creds.label + ' email is not configured yet — set ' + creds.secretVar + ' (and the matching tenant/client IDs) in the CloudLedger environment.' };
+  let token;
+  try { token = await graphToken(creds); } catch (e) { return { ok: false, reason: e.message }; }
+  if (!token) return { ok: false, reason: creds.label + ' email is not configured.' };
+  const addrs = (v) => (Array.isArray(v) ? v : (v ? [v] : [])).filter(Boolean).map(a => ({ emailAddress: { address: String(a).trim() } }));
+  const message = {
+    subject: subject || '',
+    body: { contentType: 'HTML', content: html || '' },
+    toRecipients: addrs(to),
+    ccRecipients: addrs(cc),
+  };
+  if (attachments && attachments.length) {
+    message.attachments = attachments.map(a => ({
+      '@odata.type': '#microsoft.graph.fileAttachment',
+      name: a.filename,
+      contentType: 'application/pdf',
+      contentBytes: Buffer.from(a.buffer).toString('base64'),
+    }));
+  }
+  const url = 'https://graph.microsoft.com/v1.0/users/' + encodeURIComponent(mailbox) + '/sendMail';
+  try {
+    const r = await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ message, saveToSentItems: true }) });
+    if (r.status === 202) return { ok: true };
+    return { ok: false, reason: 'Graph sendMail ' + r.status + ': ' + (await r.text()).slice(0, 300) };
+  } catch (e) { return { ok: false, reason: e.message }; }
+}
+
+// HTML cover note that carries the notice PDF. The PDF is the authoritative
+// notice; this is a short, plain accompanying message.
+function noticeEmailHtml(fund, investor, amount, dueLong, signer, isTest) {
+  const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const banner = isTest ? '<p style="padding:8px 12px;background:#FEF3C7;border:1px solid #F59E0B;border-radius:6px;color:#92400E;font-weight:600;">TEST — this is a sample capital-call notice for review. Do not remit funds.</p>' : '';
+  return '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111;line-height:1.5;">'
+    + banner
+    + '<p>Dear ' + esc(investor) + ',</p>'
+    + '<p>Please find attached ' + esc(fund) + '&rsquo;s capital call notice, due ' + esc(dueLong) + '. Your cash contribution for this capital call is <strong>' + esc(amount) + '</strong>.</p>'
+    + '<p>Wire instructions are included in the attached notice. If you have any questions, simply reply to this email.</p>'
+    + '<p>Regards,<br>' + esc(signer) + '</p>'
+    + '</div>';
+}
+
 // ── routes ───────────────────────────────────────────────────────────────────
 function registerCapitalCallRoutes(app, ctx) {
   const { db, auth, requireEntityAccess, requireRole } = ctx;
@@ -554,6 +671,8 @@ function registerCapitalCallRoutes(app, ctx) {
         commitment_amount: round2(l.commitment_amount), called_to_date: round2(l.called_to_date),
         uncalled_amount: uncalled, ownership_pct: totalCommit ? l.commitment_amount / totalCommit : 0,
         this_call: round2(l.this_call), remaining_uncalled: round2(uncalled - l.this_call),
+        email_status: l.email_status || null, email_to: l.email_to || null,
+        email_sent_at: l.email_sent_at || null, email_error: l.email_error || null,
       };
     });
     const totals = {
@@ -694,6 +813,137 @@ function registerCapitalCallRoutes(app, ctx) {
       res.setHeader('Content-Disposition', 'attachment; filename="' + fn + '"');
       res.send(content);
     } catch (e) { res.status(500).json({ error: e.message || 'Notice bundle failed' }); }
+  });
+
+  // ── Email: settings, recipients, and sending ───────────────────────────────
+  const DEFAULT_FROM_MAILBOX = 'JRucker@clrail.com';
+  const splitEmails = (s) => String(s || '').split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+  function getSettings(eid) {
+    const row = db.prepare('SELECT * FROM capcall_settings WHERE entity_id = ?').get(eid) || {};
+    return {
+      from_mailbox: row.from_mailbox || DEFAULT_FROM_MAILBOX,
+      from_name: row.from_name || '',
+      test_recipients: row.test_recipients || '',
+    };
+  }
+
+  app.get('/api/entities/:eid/capital-calls-settings', auth, entAccess, roles, (req, res) => {
+    const s = getSettings(parseInt(req.params.eid));
+    const creds = graphCredsForMailbox(s.from_mailbox);
+    res.json({ ...s, from_tenant: creds.label, graph_configured: graphConfiguredForMailbox(s.from_mailbox) });
+  });
+  app.put('/api/entities/:eid/capital-calls-settings', auth, entAccess, roles, (req, res) => {
+    const eid = parseInt(req.params.eid);
+    const b = req.body || {};
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO capcall_settings (entity_id, from_mailbox, from_name, test_recipients, updated_at)
+      VALUES (?,?,?,?,?)
+      ON CONFLICT(entity_id) DO UPDATE SET from_mailbox=excluded.from_mailbox, from_name=excluded.from_name, test_recipients=excluded.test_recipients, updated_at=excluded.updated_at`)
+      .run(eid, (b.from_mailbox || '').trim() || DEFAULT_FROM_MAILBOX, (b.from_name || '').trim() || null, (b.test_recipients || '').trim() || null, now);
+    res.json({ success: true });
+  });
+
+  // Investor recipients: the fund's current investor list joined to stored emails.
+  app.get('/api/entities/:eid/capital-calls-recipients', auth, entAccess, roles, (req, res) => {
+    const eid = parseInt(req.params.eid);
+    const investors = loadInvestors(db, eid, calledToDateMap(db, eid, null));
+    const contacts = {};
+    for (const c of db.prepare('SELECT class_id, email, cc_email, contact_name FROM capcall_investor_contacts WHERE entity_id = ?').all(eid)) contacts[c.class_id] = c;
+    const rows = investors.map((i) => ({
+      class_id: i.class_id, investor: i.investor,
+      email: (contacts[i.class_id] && contacts[i.class_id].email) || '',
+      cc_email: (contacts[i.class_id] && contacts[i.class_id].cc_email) || '',
+      contact_name: (contacts[i.class_id] && contacts[i.class_id].contact_name) || '',
+    }));
+    res.json({ recipients: rows, missing: rows.filter((r) => !r.email).length });
+  });
+  app.put('/api/entities/:eid/capital-calls-recipients', auth, entAccess, roles, (req, res) => {
+    const eid = parseInt(req.params.eid);
+    const rows = Array.isArray(req.body.recipients) ? req.body.recipients : [];
+    const now = new Date().toISOString();
+    const up = db.prepare(`INSERT INTO capcall_investor_contacts (entity_id, class_id, email, cc_email, contact_name, updated_at)
+      VALUES (?,?,?,?,?,?)
+      ON CONFLICT(entity_id, class_id) DO UPDATE SET email=excluded.email, cc_email=excluded.cc_email, contact_name=excluded.contact_name, updated_at=excluded.updated_at`);
+    const tx = db.transaction(() => {
+      for (const r of rows) {
+        if (r.class_id == null) continue;
+        up.run(eid, r.class_id, (r.email || '').trim() || null, (r.cc_email || '').trim() || null, (r.contact_name || '').trim() || null, now);
+      }
+    });
+    tx();
+    res.json({ success: true, saved: rows.length });
+  });
+
+  // Send notices: test mode (to internal reviewers) or a confirmed real send to
+  // investors. App-only Graph; sends as the fund's mailbox (Jake's by default).
+  app.post('/api/entities/:eid/capital-calls/:id/send', auth, entAccess, roles, async (req, res) => {
+    try {
+      const eid = parseInt(req.params.eid), id = parseInt(req.params.id);
+      const data = loadCall(eid, id);
+      if (!data) return res.status(404).json({ error: 'Capital call not found' });
+      if (!data.lines.length) return res.status(400).json({ error: 'This call has no investor lines.' });
+      const b = req.body || {};
+      const settings = getSettings(eid);
+      const fromMailbox = (b.from_mailbox || settings.from_mailbox || DEFAULT_FROM_MAILBOX).trim();
+      if (!graphConfiguredForMailbox(fromMailbox)) {
+        const creds = graphCredsForMailbox(fromMailbox);
+        return res.status(400).json({ error: creds.label + ' email is not configured yet. Set ' + creds.secretVar + ' (and the matching tenant/client IDs) in the CloudLedger environment, then try again.' });
+      }
+      const signer = settings.from_name || data.fund_name || 'County Line Rail Fund';
+      const logoBuf = fs.readFileSync(resolveLogo(templatesDir));
+      const dueLong = formatLongDate(data.call.due_date);
+      const subjectFor = (isTest) => (isTest ? '[TEST] ' : '') + (data.fund_name || 'Fund') + ' — Capital Call Notice' + (data.call.due_date ? ' (due ' + dueLong + ')' : '');
+
+      // Test send — a single sample notice to the internal reviewers; never to investors.
+      if (b.test) {
+        const list = (Array.isArray(b.recipients) && b.recipients.length ? b.recipients : splitEmails(settings.test_recipients)).map((s) => String(s).trim()).filter(Boolean);
+        if (!list.length) return res.status(400).json({ error: 'Add at least one test recipient (e.g. Jake, Ben, and you).' });
+        const sample = data.lines[0];
+        const vars = noticeVars(data, sample);
+        const pdf = await buildNoticePdf(logoBuf, data.notice_config, vars);
+        const out = await graphSendMail(fromMailbox, {
+          to: list,
+          subject: subjectFor(true),
+          html: noticeEmailHtml(data.fund_name, sample.investor, vars.amount, dueLong, signer, true),
+          attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + sample.investor) + ' (SAMPLE).pdf', buffer: pdf }],
+        });
+        return res.json({ test: true, from: fromMailbox, to: list, ok: out.ok, error: out.ok ? null : out.reason });
+      }
+
+      // Real send — requires explicit confirmation from the user.
+      if (!b.confirm) return res.status(400).json({ error: 'Confirmation required to send notices to investors.' });
+      const only = Array.isArray(b.class_ids) && b.class_ids.length ? new Set(b.class_ids.map(Number)) : null;
+      const contacts = {};
+      for (const c of db.prepare('SELECT class_id, email, cc_email FROM capcall_investor_contacts WHERE entity_id = ?').all(eid)) contacts[c.class_id] = c;
+      const now = new Date().toISOString();
+      const updLine = db.prepare('UPDATE capital_call_lines SET email_status=?, email_to=?, email_cc=?, email_sent_at=?, email_error=? WHERE id=?');
+      const results = [];
+      for (const line of data.lines) {
+        if (only && !only.has(Number(line.class_id))) continue;
+        const c = contacts[line.class_id] || {};
+        if (!c.email) {
+          updLine.run('skipped', null, null, null, 'No email on file', line.id);
+          results.push({ class_id: line.class_id, investor: line.investor, status: 'skipped', error: 'No email on file' });
+          continue;
+        }
+        const vars = noticeVars(data, line);
+        const pdf = await buildNoticePdf(logoBuf, data.notice_config, vars);
+        const out = await graphSendMail(fromMailbox, {
+          to: c.email, cc: c.cc_email,
+          subject: subjectFor(false),
+          html: noticeEmailHtml(data.fund_name, line.investor, vars.amount, dueLong, signer, false),
+          attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + line.investor) + '.pdf', buffer: pdf }],
+        });
+        const status = out.ok ? 'sent' : 'failed';
+        updLine.run(status, c.email, c.cc_email || null, out.ok ? now : null, out.ok ? null : out.reason, line.id);
+        results.push({ class_id: line.class_id, investor: line.investor, email: c.email, status, error: out.ok ? null : out.reason });
+      }
+      const sent = results.filter((r) => r.status === 'sent').length;
+      const failed = results.filter((r) => r.status === 'failed').length;
+      const skipped = results.filter((r) => r.status === 'skipped').length;
+      if (sent > 0) db.prepare('UPDATE capital_calls SET status=?, updated_at=? WHERE id=?').run('sent', now, id);
+      res.json({ from: fromMailbox, sent, failed, skipped, results });
+    } catch (e) { res.status(500).json({ error: e.message || 'Send failed' }); }
   });
 }
 
