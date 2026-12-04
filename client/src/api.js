@@ -217,6 +217,8 @@ export const api = {
   saveMuhaInvoiceConfig: (cfg) => request('/admin/muha-invoice/config', { method: 'PUT', body: cfg }),
   sendMuhaInvoice: (no, force) => request('/admin/muha-invoice/' + encodeURIComponent(no) + '/send', { method: 'POST', body: { force: !!force } }),
   skipMuhaInvoice: (no, skip) => request('/admin/muha-invoice/' + encodeURIComponent(no) + '/skip', { method: 'POST', body: { skip: !!skip } }),
+  addMuhaInvoiceAdjustment: (no, description, amount) => request('/admin/muha-invoice/' + encodeURIComponent(no) + '/adjustment', { method: 'POST', body: { description, amount } }),
+  deleteMuhaInvoiceAdjustment: (no, id) => request('/admin/muha-invoice/' + encodeURIComponent(no) + '/adjustment/' + id, { method: 'DELETE' }),
   // Administration: Automatic Emails (recurring monthly emails)
   getAutoEmails: () => request('/admin/auto-emails'),
   createAutoEmail: (def) => request('/admin/auto-emails', { method: 'POST', body: def }),

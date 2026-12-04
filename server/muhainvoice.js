@@ -78,6 +78,14 @@ function ensureTables(db) {
       error TEXT,
       sent_by TEXT,
       sent_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS muha_invoice_adjustments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      invoice_no TEXT NOT NULL,
+      description TEXT NOT NULL,
+      amount REAL NOT NULL,
+      created_by TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
     );`);
   const row = db.prepare('SELECT id FROM muha_invoice_config WHERE id = 1').get();
   if (!row) db.prepare('INSERT INTO muha_invoice_config (id, data, updated_by) VALUES (1, ?, ?)').run(JSON.stringify(DEFAULTS), 'seed');
@@ -126,6 +134,20 @@ function ensureTables(db) {
   // it again. INSERT OR IGNORE: a no-op once the row exists.
   db.prepare("INSERT OR IGNORE INTO muha_invoice_sends (invoice_no, status, amount, sent_to, send_trigger, sent_by) "
     + "VALUES ('MK-2026-11A', 'sent', 477.49, 'banyanresidential@bill.com', 'external', 'sent outside CloudLedger')").run();
+  // One-time: $2,000 performance bonus added to MK-2026-12A (invoice dated
+  // 2026-12-15), per Jimmy (2026-12-04). Seeded as a per-invoice adjustment,
+  // tracked in data._migrations so it is applied exactly once and a later manual
+  // removal on the page is not resurrected.
+  {
+    const cur = db.prepare('SELECT data FROM muha_invoice_config WHERE id = 1').get();
+    let d = {}; try { d = JSON.parse(cur.data); } catch (e) { d = {}; }
+    const done = Array.isArray(d._migrations) ? d._migrations : [];
+    if (!done.includes('perf_bonus_mk_2026_12a')) {
+      db.prepare("INSERT INTO muha_invoice_adjustments (invoice_no, description, amount, created_by) VALUES ('MK-2026-12A', 'Performance bonus', 2000, 'migration perf_bonus_mk_2026_12a')").run();
+      d._migrations = done.concat('perf_bonus_mk_2026_12a');
+      db.prepare("UPDATE muha_invoice_config SET data = ? WHERE id = 1").run(JSON.stringify(d));
+    }
+  }
 }
 
 function getConfig(db) {
@@ -160,6 +182,7 @@ function buildSchedule(cfg, opts) {
   const end = cfg.termination_date || '2099-12-31';
   const [ey, em] = eff.split('-').map(Number);
   const months = o.months || 30;
+  const adj = o.adjustments || {};
   const rows = [];
   for (let i = 0; i < months; i++) {
     const y = ey + Math.floor((em - 1 + i) / 12), m = ((em - 1 + i) % 12) + 1;
@@ -178,12 +201,16 @@ function buildSchedule(cfg, opts) {
       const allowance = full ? r2(allowBase) : r2(allowBase * wdActive / wdPeriod);
       const wire = (fee + allowance) > 0 ? r2(cfg.wire_fee) : 0;
       const invoiceDate = pe;
+      const invoiceNo = cfg.invoice_prefix + '-' + y + '-' + mm + suf;
+      const adjustments = (adj[invoiceNo] || []).map((a) => ({ id: a.id, description: a.description, amount: r2(a.amount) }));
+      const adjTotal = r2(adjustments.reduce((s, a) => s + (Number(a.amount) || 0), 0));
       rows.push({
-        invoice_no: cfg.invoice_prefix + '-' + y + '-' + mm + suf,
+        invoice_no: invoiceNo,
         half, period_start: ps, period_end: pe, active_start: as, active_end: ae,
         wd_active: wdActive, wd_period: wdPeriod, prorated: !full,
         allowance_month: allowMonth <= cfg.allowance_months ? allowMonth : null,
-        fee, allowance, wire_fee: wire, total: r2(fee + allowance + wire),
+        fee, allowance, wire_fee: wire, adjustments, adj_total: adjTotal,
+        total: r2(fee + allowance + wire + adjTotal),
         invoice_date: invoiceDate, send_date: addDays(invoiceDate, -cfg.lead_days),
       });
       if (pe >= end) return rows;
@@ -192,8 +219,8 @@ function buildSchedule(cfg, opts) {
   return rows;
 }
 
-function findInvoice(cfg, invoiceNo) {
-  return buildSchedule(cfg, { months: 120 }).find((r) => r.invoice_no === invoiceNo) || null;
+function findInvoice(cfg, invoiceNo, adjustments) {
+  return buildSchedule(cfg, { months: 120, adjustments: adjustments || {} }).find((r) => r.invoice_no === invoiceNo) || null;
 }
 
 // ── PDF (matches the approved Excel/PDF invoice layout) ───────────────────────
@@ -251,6 +278,7 @@ async function renderInvoicePdf(cfg, inv) {
   ];
   if (inv.allowance_month) items.push(['Equipment allowance \u2014 contractor-owned laptop lease (month ' + inv.allowance_month + ' of ' + cfg.allowance_months + ')' + pr, inv.allowance]);
   if (inv.wire_fee) items.push(['Wire transfer fee', inv.wire_fee]);
+  for (const a of (inv.adjustments || [])) items.push([a.description, a.amount]);
   for (const [desc, amt] of items) {
     const lines = wrap(desc, reg, 10, 270);
     lines.forEach((l, i) => txt(l, L + 3, y - i * 13, reg, 10));
@@ -315,6 +343,15 @@ function getSends(db) {
   return m;
 }
 
+function getAdjustments(db) {
+  ensureTables(db);
+  const m = {};
+  for (const r of db.prepare('SELECT id, invoice_no, description, amount FROM muha_invoice_adjustments ORDER BY id').all()) {
+    (m[r.invoice_no] = m[r.invoice_no] || []).push({ id: r.id, description: r.description, amount: r2(r.amount) });
+  }
+  return m;
+}
+
 // Claim an invoice for sending (atomic). Returns false if it was already sent,
 // is in flight, or was skipped. A failed send can be retried.
 function claim(db, invoiceNo, trigger, who) {
@@ -358,7 +395,7 @@ async function tick(ctx) {
     const now = pacificToday();
     if (now.hour < 7) return;
     const sends = getSends(db);
-    const due = buildSchedule(cfg, { months: 60 }).filter((r) => r.send_date <= now.date
+    const due = buildSchedule(cfg, { months: 60, adjustments: getAdjustments(db) }).filter((r) => r.send_date <= now.date
       && r.invoice_date >= addDays(now.date, -7)
       && (!sends[r.invoice_no] || sends[r.invoice_no].status === 'failed') && r.total > 0);
     for (const inv of due) {
@@ -384,8 +421,9 @@ function registerMuhaInvoiceRoutes(app, ctx) {
     try {
       const cfg = getConfig(db);
       const sends = getSends(db);
+      const adjustments = getAdjustments(db);
       const today = pacificToday().date;
-      const rows = buildSchedule(cfg, { months: 30 }).map((r) => {
+      const rows = buildSchedule(cfg, { months: 30, adjustments }).map((r) => {
         const s = sends[r.invoice_no];
         let status = s ? s.status : (r.send_date <= today ? 'due' : 'scheduled');
         return Object.assign({}, r, { status, sent_at: s && s.sent_at, sent_to: s && s.sent_to, trigger: s && s.send_trigger, error: s && s.error, sent_by: s && s.sent_by });
@@ -402,7 +440,7 @@ function registerMuhaInvoiceRoutes(app, ctx) {
   app.get('/api/admin/muha-invoice/:no/pdf', auth, requireRole('Admin', 'Accountant'), async (req, res) => {
     try {
       const cfg = getConfig(db);
-      const inv = findInvoice(cfg, req.params.no);
+      const inv = findInvoice(cfg, req.params.no, getAdjustments(db));
       if (!inv) return res.status(404).json({ error: 'No invoice ' + req.params.no });
       const buf = await renderInvoicePdf(cfg, inv);
       res.setHeader('Content-Type', 'application/pdf');
@@ -415,7 +453,7 @@ function registerMuhaInvoiceRoutes(app, ctx) {
   app.post('/api/admin/muha-invoice/:no/send', auth, requireRole('Admin'), async (req, res) => {
     try {
       const cfg = getConfig(db);
-      const inv = findInvoice(cfg, req.params.no);
+      const inv = findInvoice(cfg, req.params.no, getAdjustments(db));
       if (!inv) return res.status(404).json({ error: 'No invoice ' + req.params.no });
       if (req.body && req.body.force) db.prepare("UPDATE muha_invoice_sends SET status='failed', error='reset for manual resend' WHERE invoice_no = ?").run(inv.invoice_no);
       const out = await sendOne(ctx, cfg, inv, 'manual', who(req));
@@ -436,6 +474,30 @@ function registerMuhaInvoiceRoutes(app, ctx) {
       } else {
         db.prepare("DELETE FROM muha_invoice_sends WHERE invoice_no = ? AND status = 'skipped'").run(req.params.no);
       }
+      res.json({ ok: true });
+    } catch (e) { res.status(400).json({ error: e.message }); }
+  });
+
+  // Add a one-time adjustment line (e.g. a performance bonus) to a specific
+  // invoice; refused once the invoice is sent so a sent total never changes.
+  app.post('/api/admin/muha-invoice/:no/adjustment', auth, requireRole('Admin'), (req, res) => {
+    try {
+      const desc = String((req.body && req.body.description) || '').trim();
+      const amount = r2(req.body && req.body.amount);
+      if (!desc) return res.status(400).json({ error: 'Description is required' });
+      if (!Number.isFinite(amount) || amount === 0) return res.status(400).json({ error: 'Amount must be a non-zero number' });
+      const cur = db.prepare('SELECT status FROM muha_invoice_sends WHERE invoice_no = ?').get(req.params.no);
+      if (cur && (cur.status === 'sent' || cur.status === 'sending')) return res.status(400).json({ error: 'Invoice already sent \u2014 cannot change its amount' });
+      db.prepare('INSERT INTO muha_invoice_adjustments (invoice_no, description, amount, created_by) VALUES (?, ?, ?, ?)').run(req.params.no, desc, amount, who(req));
+      res.json({ ok: true });
+    } catch (e) { res.status(400).json({ error: e.message }); }
+  });
+
+  app.delete('/api/admin/muha-invoice/:no/adjustment/:id', auth, requireRole('Admin'), (req, res) => {
+    try {
+      const cur = db.prepare('SELECT status FROM muha_invoice_sends WHERE invoice_no = ?').get(req.params.no);
+      if (cur && (cur.status === 'sent' || cur.status === 'sending')) return res.status(400).json({ error: 'Invoice already sent \u2014 cannot change its amount' });
+      db.prepare('DELETE FROM muha_invoice_adjustments WHERE id = ? AND invoice_no = ?').run(Number(req.params.id), req.params.no);
       res.json({ ok: true });
     } catch (e) { res.status(400).json({ error: e.message }); }
   });

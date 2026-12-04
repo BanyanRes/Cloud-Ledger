@@ -7782,6 +7782,23 @@ function MuhaInvoice({user}){
     setBusy(r.invoice_no);setErr('');setMsg('');
     try{await api.skipMuhaInvoice(r.invoice_no,on);await load();}catch(e){setErr(e.message);}finally{setBusy('');}
   };
+  const addAdj=async(r)=>{
+    const desc=window.prompt('Adjustment description (e.g. Performance bonus):','');
+    if(desc==null||!desc.trim())return;
+    const amtStr=window.prompt('Amount in USD (e.g. 2000):','');
+    if(amtStr==null)return;
+    const amount=Number(amtStr);
+    if(!isFinite(amount)||amount===0){setErr('Enter a non-zero amount.');return;}
+    setBusy(r.invoice_no);setErr('');setMsg('');
+    try{await api.addMuhaInvoiceAdjustment(r.invoice_no,desc.trim(),amount);setMsg('Added adjustment to '+r.invoice_no+'.');await load();}
+    catch(e){setErr(e.message);}finally{setBusy('');}
+  };
+  const delAdj=async(r,a)=>{
+    if(!window.confirm('Remove "'+a.description+'" ('+money(a.amount)+') from '+r.invoice_no+'?'))return;
+    setBusy(r.invoice_no);setErr('');setMsg('');
+    try{await api.deleteMuhaInvoiceAdjustment(r.invoice_no,a.id);await load();}
+    catch(e){setErr(e.message);}finally{setBusy('');}
+  };
   const saveCfg=async()=>{
     setBusy('cfg');setErr('');setMsg('');
     try{await api.saveMuhaInvoiceConfig(cfg);setMsg('Settings saved.');setShowCfg(false);await load();}
@@ -7835,8 +7852,8 @@ function MuhaInvoice({user}){
       <div style={{overflowX:'auto'}}>
       <table style={{width:'100%',borderCollapse:'collapse',marginTop:10,fontSize:13,minWidth:900}}>
         <thead><tr>
-          {['Invoice No.','Service period','Invoice date','Send date','Retainer','Allowance','Wire fee','Total','Status',''].map((h,i)=>
-            <th key={i} style={{textAlign:(i>=4&&i<=7)?'right':'left',padding:'6px 8px',borderBottom:'2px solid #cbd5e1',color:T.textMuted,fontWeight:600,whiteSpace:'nowrap'}}>{h}</th>)}
+          {['Invoice No.','Service period','Invoice date','Send date','Retainer','Allowance','Wire fee','Adjustments','Total','Status',''].map((h,i)=>
+            <th key={i} style={{textAlign:(i>=4&&i<=8)?'right':'left',padding:'6px 8px',borderBottom:'2px solid #cbd5e1',color:T.textMuted,fontWeight:600,whiteSpace:'nowrap'}}>{h}</th>)}
         </tr></thead>
         <tbody>
           {data.rows.map(r=>{const st=STAT[r.status]||STAT.scheduled;return(<tr key={r.invoice_no}>
@@ -7847,6 +7864,13 @@ function MuhaInvoice({user}){
             <td style={tdr}>{money(r.fee)}</td>
             <td style={tdr}>{money(r.allowance)}</td>
             <td style={tdr}>{money(r.wire_fee)}</td>
+            <td style={tdr}>
+              {(r.adjustments||[]).map(a=>(<div key={a.id} style={{whiteSpace:'nowrap',marginBottom:2}}>
+                <span title={a.description} style={{color:T.textMuted,fontSize:11,marginRight:4}}>{a.description}</span>{money(a.amount)}
+                {isAdmin&&r.status!=='sent'&&r.status!=='sending'&&<button disabled={!!busy} onClick={()=>delAdj(r,a)} title='Remove' style={{marginLeft:4,border:'none',background:'none',color:'#991b1b',cursor:'pointer',fontSize:13,padding:0}}>&times;</button>}
+              </div>))}
+              {isAdmin&&r.status!=='sent'&&r.status!=='sending'&&<button disabled={!!busy} onClick={()=>addAdj(r)} style={{...S.btnP,padding:'2px 8px',fontSize:11,background:'#64748b'}}>+ Add</button>}
+            </td>
             <td style={{...tdr,fontWeight:700}}>{money(r.total)}</td>
             <td style={td}><span title={r.error||(r.sent_at?('at '+r.sent_at+' UTC'+(r.trigger?' ('+r.trigger+')':'')):'')} style={{padding:'2px 8px',borderRadius:10,fontSize:12,color:st[1],background:st[2]}}>{st[0]}</span>{r.status==='sent'&&r.sent_at?<span style={{color:T.textMuted,fontSize:12}}> {r.sent_at.slice(0,10)}</span>:null}</td>
             <td style={td}>
