@@ -129,6 +129,28 @@ function calledToDateMap(db, eid, asOf) {
   return map;
 }
 
+// Stored called-to-date: the called_amount recorded on investor_commitments.
+// Used for funds that don't post contributions to the GL contribution accounts
+// (e.g. CLR Silsbee), where contributed-to-date is maintained on the record.
+function storedCalledMap(db, eid) {
+  const rows = db.prepare('SELECT class_id, called_amount FROM investor_commitments WHERE entity_id = ?').all(eid);
+  const map = {};
+  for (const r of rows) if (r.class_id != null) map[r.class_id] = round2(r.called_amount || 0);
+  return map;
+}
+
+// Choose the called-to-date source: the GL contribution accounts when the fund
+// actually posts to them (CLRF), otherwise the stored called_amount (Silsbee,
+// whose contributions aren't booked to those accounts).
+function pickCalledMap(db, eid, asOf) {
+  const gl = calledToDateMap(db, eid, asOf);
+  const glTotal = Object.keys(gl).reduce((s, k) => s + Math.abs(gl[k]), 0);
+  if (glTotal > 0.005) return gl;
+  const stored = storedCalledMap(db, eid);
+  const stTotal = Object.keys(stored).reduce((s, k) => s + Math.abs(stored[k]), 0);
+  return stTotal > 0.005 ? stored : gl;
+}
+
 // Pull the fund's investor commitments (the supporting data for the calc). Called-
 // to-date comes from the GL contribution accounts (calledMap), not a stored field.
 function loadInvestors(db, eid, calledMap) {
@@ -174,7 +196,7 @@ function allocate(investors, total, basis) {
 // Build the computed calc rows + totals for a given total/basis. Called-to-date is
 // read from the GL contribution accounts as of `asOf` (or current when omitted).
 function computeCalc(db, eid, total, basis, asOf) {
-  const investors = loadInvestors(db, eid, calledToDateMap(db, eid, asOf));
+  const investors = loadInvestors(db, eid, pickCalledMap(db, eid, asOf));
   const alloc = allocate(investors, total, basis);
   const totalCommit = round2(investors.reduce((s, i) => s + i.commitment_amount, 0));
   const lines = investors.map((i, idx) => {
@@ -846,7 +868,7 @@ function registerCapitalCallRoutes(app, ctx) {
   // Investor recipients: the fund's current investor list joined to stored emails.
   app.get('/api/entities/:eid/capital-calls-recipients', auth, entAccess, roles, (req, res) => {
     const eid = parseInt(req.params.eid);
-    const investors = loadInvestors(db, eid, calledToDateMap(db, eid, null));
+    const investors = loadInvestors(db, eid, pickCalledMap(db, eid, null));
     const contacts = {};
     for (const c of db.prepare('SELECT class_id, email, cc_email, contact_name FROM capcall_investor_contacts WHERE entity_id = ?').all(eid)) contacts[c.class_id] = c;
     const rows = investors.map((i) => ({
