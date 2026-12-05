@@ -600,7 +600,9 @@ async function graphSendMail(mailbox, { to, cc, subject, html, attachments }) {
   let token;
   try { token = await graphToken(creds); } catch (e) { return { ok: false, reason: e.message }; }
   if (!token) return { ok: false, reason: creds.label + ' email is not configured.' };
-  const addrs = (v) => (Array.isArray(v) ? v : (v ? [v] : [])).filter(Boolean).map(a => ({ emailAddress: { address: String(a).trim() } }));
+  // Accept an array, or a single/comma-or-semicolon/space-separated string, so a
+  // stored cc_email holding several addresses fans out to multiple cc recipients.
+  const addrs = (v) => (Array.isArray(v) ? v : String(v == null ? '' : v).split(/[\s,;]+/)).map(a => String(a).trim()).filter(Boolean).map(a => ({ emailAddress: { address: a } }));
   const message = {
     subject: subject || '',
     body: { contentType: 'HTML', content: html || '' },
