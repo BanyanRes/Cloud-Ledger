@@ -417,8 +417,11 @@ async function buildNoticePdf(logoBuf, cfg, vars) {
     y -= lh;
   }
   blank();
-  // Contact
-  para(subst(cfg.contact, vars));
+  // Contact (honor paragraph breaks, like the intro)
+  subst(cfg.contact, vars).split(/\n[ \t]*\n/).forEach((p, idx, arr) => {
+    if (p.trim()) para(p.trim());
+    if (idx < arr.length - 1) blank();
+  });
   blank();
   // Sign-off
   page.drawText(cfg.signoff || 'Regards,', { x: L, y, size, font: helv, color: black });
@@ -648,7 +651,7 @@ function noticeEmailHtml(cfg, vars, signer, isTest) {
     + introParas
     + '<p>' + amountLine + '</p>'
     + '<p>Please refer to the attached notice for wire transfer instructions.</p>'
-    + '<p>' + S(cfg.contact) + '</p>'
+    + subst(cfg.contact || '', vars).split(/\n[ \t]*\n/).filter((p) => p.trim()).map((p) => '<p>' + esc(p.trim()) + '</p>').join('')
     + '<p style="margin-top:16px;">' + esc(cfg.signoff || 'Regards,') + '<br>' + esc(signer || '') + '</p>'
     + '</div>';
 }
