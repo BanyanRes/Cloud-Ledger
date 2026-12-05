@@ -1375,7 +1375,7 @@ export default function App(){
         {page==='fundrep'&&activeEntity&&isCLRF&&<FundReporting entityId={activeEntity} entityName={entityName} key={activeEntity+'-fr-'+rk}/>}
         {page==='fundrep'&&activeEntity&&!isCLRF&&<div style={{...S.card}}><div style={{fontSize:15,fontWeight:600,color:T.textBright,marginBottom:6}}>Fund Reporting is only for fund entities</div><div style={{fontSize:13,color:T.textMuted,lineHeight:1.5,maxWidth:640}}>{entityName} is not a limited-partnership fund. The ASC 946 fund statement package (Statement of Assets, Liabilities &amp; Partners&rsquo; Capital, Schedule of Investments, Statement of Operations, Statement of Changes in Partners&rsquo; Capital, and Statement of Cash Flows) applies to fund entities only. Use <strong>Reports &rsaquo; Financial Statements</strong> for this entity&rsquo;s GL statement package.</div></div>}
         {page==='rep_pcapstmt'&&activeEntity&&isCLRF&&<PcapStatementsReport entityId={activeEntity} entityName={entityName} key={activeEntity+'-ps-'+rk}/>}
-        {page==='wp_capitalcall'&&activeEntity&&(isCLRF||isSilsbee)&&<CapitalCalls entityId={activeEntity} entityName={entityName} canEdit={canEdit} key={activeEntity+'-cc-'+rk}/>}
+        {page==='wp_capitalcall'&&activeEntity&&(isCLRF||isSilsbee)&&<CapitalCalls entityId={activeEntity} entityName={entityName} canEdit={canEdit} isCLRF={isCLRF} key={activeEntity+'-cc-'+rk}/>}
       </>})()}</div></div>
     {showJE&&activeEntity&&<JournalEntryModal entityId={activeEntity} entityName={_activeEnt?_activeEnt.name:''} isTurnkeyEntity={isTurnkeyEntity} dimsEnabled={dimsEnabled} user={user} onClose={()=>setShowJE(false)} onPosted={()=>setRk(k=>k+1)} form={jeForm} setForm={setJeForm} pendingFiles={jePendingFiles} setPendingFiles={setJePendingFiles}/>}
     {showChangePw&&<SettingsModal onClose={()=>setShowChangePw(false)} user={user} onUserUpdate={u=>setUser(u)}/>}
@@ -1387,9 +1387,10 @@ export default function App(){
 // fund's investors (Commitment / Called to Date / Uncalled), exports the calc to
 // Excel, and — once the wording is approved — renders an individual capital-call
 // notice PDF per investor on the County Line Rail letterhead.
-function CapitalCalls({entityId,entityName,canEdit=true}){
+function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
   const money=n=>(n==null||n==='')?'—':Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
   const pct=n=>(Number(n||0)*100).toFixed(4)+'%';
+  const addBizDays=(ymd,n)=>{ if(!ymd)return ''; const q=ymd.split('-').map(Number); const dt=new Date(q[0],q[1]-1,q[2]); let a=0; while(a<n){ dt.setDate(dt.getDate()+1); const w=dt.getDay(); if(w!==0&&w!==6)a++; } const mm=String(dt.getMonth()+1).padStart(2,'0'); const dd=String(dt.getDate()).padStart(2,'0'); return dt.getFullYear()+'-'+mm+'-'+dd; };
   const[calls,setCalls]=useState(null);
   const[err,setErr]=useState('');
   const[msg,setMsg]=useState('');
@@ -1431,6 +1432,8 @@ function CapitalCalls({entityId,entityName,canEdit=true}){
       .finally(()=>{if(!cancelled)setBusyPrev(false);});
     return()=>{cancelled=true;};
   },[total,basis,entityId]);
+  // CLRF: default the due date to 10 business days after the notice date.
+  useEffect(()=>{ if(isCLRF&&callDate&&!dueDate) setDueDate(addBizDays(callDate,10)); },[]);
 
   const dl=async(fn)=>{try{const out=await fn();if(!out)return;const url=URL.createObjectURL(out.blob);const a=document.createElement('a');a.href=url;a.download=out.filename;a.click();URL.revokeObjectURL(url);}catch(e){setErr(e.message);}};
   const exportPreviewXlsx=async()=>{if(!(Number(total)>0))return;setBusyXl(true);setErr('');try{await dl(()=>api.getCapCallPreviewExcel(entityId,Number(total),basis,callDate,dueDate));}finally{setBusyXl(false);}};
@@ -1663,7 +1666,7 @@ function CapitalCalls({entityId,entityName,canEdit=true}){
       <div style={{display:'flex',gap:12,alignItems:'flex-end',flexWrap:'wrap'}}>
         <div><label style={S.label}>Total capital call ($)</label><input type='number' value={total} onChange={e=>setTotal(e.target.value)} placeholder='e.g. 500000' style={{...S.input,width:180}}/></div>
         <div><label style={S.label}>Allocation basis</label><select value={basis} onChange={e=>setBasis(e.target.value)} style={{...S.select,width:210}}><option value='commitment'>Pro-rata by committed capital</option><option value='uncalled'>Pro-rata by remaining uncalled</option></select></div>
-        <div><label style={S.label}>Notice date</label><input type='date' value={callDate} onChange={e=>setCallDate(e.target.value)} style={{...S.input,width:160}}/></div>
+        <div><label style={S.label}>Notice date</label><input type='date' value={callDate} onChange={e=>{const v=e.target.value;setCallDate(v);if(isCLRF&&v)setDueDate(addBizDays(v,10));}} style={{...S.input,width:160}}/></div>
         <div><label style={S.label}>Due date</label><input type='date' value={dueDate} onChange={e=>setDueDate(e.target.value)} style={{...S.input,width:160}}/></div>
       </div>
       <div style={{marginTop:12}}><label style={S.label}>Notice wording — use of funds (appears on each investor notice)</label><textarea value={purpose} onChange={e=>setPurpose(e.target.value)} rows={2} placeholder='The funds from this contribution will be used to make investments and pay partnership expenses.' style={{...S.input,maxWidth:760,resize:'vertical',fontFamily:'inherit'}}/></div>
