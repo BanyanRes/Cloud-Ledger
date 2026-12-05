@@ -639,7 +639,6 @@ function noticeEmailHtml(cfg, vars, signer, isTest) {
   const introParas = subst(cfg.intro || '', vars).split(/\n[ \t]*\n/).filter((p) => p.trim()).map((p) => '<p>' + esc(p.trim()) + '</p>').join('');
   const amt = esc(vars.amount || '');
   const amountLine = S(cfg.amount_line).replace(amt, '<strong>' + amt + '</strong>');
-  const wireRows = (cfg.wire || []).map((w) => '<tr><td style="padding:1px 16px 1px 0;color:#555;white-space:nowrap;vertical-align:top;">' + esc(w.label || '') + '</td><td style="padding:1px 0;">' + esc(w.value || '') + '</td></tr>').join('');
   return '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111;line-height:1.5;max-width:640px;">'
     + banner
     + (cfg.delivery ? '<p style="margin:0 0 10px;color:#666;font-size:12px;letter-spacing:.05em;">' + esc(cfg.delivery) + '</p>' : '')
@@ -648,11 +647,9 @@ function noticeEmailHtml(cfg, vars, signer, isTest) {
     + '<p style="font-weight:700;margin:16px 0;">' + S(cfg.heading) + '</p>'
     + introParas
     + '<p>' + amountLine + '</p>'
-    + '<p>' + S(cfg.remit_intro) + '</p>'
-    + (wireRows ? '<table style="border-collapse:collapse;margin:6px 0;font-size:14px;">' + wireRows + '</table>' : '')
+    + '<p>Please refer to the attached notice for wire transfer instructions.</p>'
     + '<p>' + S(cfg.contact) + '</p>'
     + '<p style="margin-top:16px;">' + esc(cfg.signoff || 'Regards,') + '<br>' + esc(signer || '') + '</p>'
-    + '<p style="margin-top:14px;color:#888;font-size:12px;">A PDF copy of this notice is attached for your records.</p>'
     + '</div>';
 }
 
