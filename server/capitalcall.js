@@ -718,11 +718,14 @@ function registerCapitalCallRoutes(app, ctx) {
     if (!call) return null;
     const rawLines = db.prepare('SELECT * FROM capital_call_lines WHERE call_id = ? ORDER BY sort_order, id').all(id);
     const rollset = rolloverClassSet(db, eid);
+    const contactName = {};
+    for (const c of db.prepare('SELECT class_id, contact_name FROM capcall_investor_contacts WHERE entity_id = ?').all(eid)) contactName[c.class_id] = c.contact_name;
     const totalCommit = round2(rawLines.reduce((s, l) => s + l.commitment_amount, 0));
     const lines = rawLines.map(l => {
       const uncalled = round2(l.commitment_amount - l.called_to_date);
       return {
         id: l.id, class_id: l.class_id, investor: l.investor,
+        contact_name: (contactName[l.class_id] || '').trim() || null,
         commitment_amount: round2(l.commitment_amount), called_to_date: round2(l.called_to_date),
         uncalled_amount: uncalled, ownership_pct: totalCommit ? l.commitment_amount / totalCommit : 0,
         this_call: round2(l.this_call), remaining_uncalled: round2(uncalled - l.this_call),
@@ -829,7 +832,9 @@ function registerCapitalCallRoutes(app, ctx) {
       || 'The funds from this contribution will be used to make investments and pay partnership expenses.';
     return {
       fund: data.fund_name || '',
-      investor: line.investor,
+      // Addressee / greeting name: the personalized contact name when set,
+      // otherwise the legal entity name.
+      investor: (line.contact_name && String(line.contact_name).trim()) ? String(line.contact_name).trim() : line.investor,
       amount: fmtMoney(line.this_call),
       call_date: data.call.call_date,
       due_date: formatLongDate(data.call.due_date),
@@ -965,7 +970,7 @@ function registerCapitalCallRoutes(app, ctx) {
         const out = await graphSendMail(fromMailbox, {
           to: list,
           subject: subjectFor(true),
-          html: noticeEmailHtml(data.fund_name, sample.investor, vars.amount, dueLong, signer, true),
+          html: noticeEmailHtml(data.fund_name, vars.investor, vars.amount, dueLong, signer, true),
           attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + sample.investor) + ' (SAMPLE).pdf', buffer: pdf }],
         });
         return res.json({ test: true, from: fromMailbox, to: list, ok: out.ok, error: out.ok ? null : out.reason });
@@ -992,7 +997,7 @@ function registerCapitalCallRoutes(app, ctx) {
         const out = await graphSendMail(fromMailbox, {
           to: c.email, cc: c.cc_email,
           subject: subjectFor(false),
-          html: noticeEmailHtml(data.fund_name, line.investor, vars.amount, dueLong, signer, false),
+          html: noticeEmailHtml(data.fund_name, vars.investor, vars.amount, dueLong, signer, false),
           attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + line.investor) + '.pdf', buffer: pdf }],
         });
         const status = out.ok ? 'sent' : 'failed';
