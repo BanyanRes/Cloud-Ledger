@@ -37,6 +37,15 @@ try {
   $excel.ScreenUpdating = $false
   $excel.AskToUpdateLinks = $false
   $excel.EnableEvents = $false
+  # Point Excel at an always-present LOCAL PDF printer for page-layout metrics, so
+  # ExportAsFixedFormat (fit-to-one-page honors print settings) never blocks waiting
+  # on an offline/network DEFAULT printer -- the "Waiting for printer connection..."
+  # modal that otherwise hangs the whole reports run. Best-effort: if Microsoft Print
+  # to PDF isn't installed, we leave the default printer in place.
+  try {
+    $pdfPrn = Get-CimInstance Win32_Printer -Filter "Name='Microsoft Print to PDF'" -ErrorAction Stop
+    if ($pdfPrn) { $excel.ActivePrinter = "Microsoft Print to PDF on " + $pdfPrn.PortName }
+  } catch { }
 } catch {
   Write-Error "Excel is not available: $($_.Exception.Message)"; exit 3
 }
