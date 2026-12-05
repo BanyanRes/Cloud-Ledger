@@ -638,19 +638,16 @@ function noticeEmailHtml(cfg, vars, signer, isTest) {
   cfg = cfg || {};
   const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const S = (t) => esc(subst(t || '', vars));
-  const banner = isTest ? '<p style="padding:8px 12px;background:#FEF3C7;border:1px solid #F59E0B;border-radius:6px;color:#92400E;font-weight:600;">TEST — this is a sample capital-call notice for review. Do not remit funds.</p>' : '';
   const introParas = subst(cfg.intro || '', vars).split(/\n[ \t]*\n/).filter((p) => p.trim()).map((p) => '<p>' + esc(p.trim()) + '</p>').join('');
   const amt = esc(vars.amount || '');
   const amountLine = S(cfg.amount_line).replace(amt, '<strong>' + amt + '</strong>');
   return '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111;line-height:1.5;max-width:640px;">'
-    + banner
     + (cfg.delivery ? '<p style="margin:0 0 10px;color:#666;font-size:12px;letter-spacing:.05em;">' + esc(cfg.delivery) + '</p>' : '')
     + '<p style="margin:10px 0 0;">' + esc(formatLongDate(vars.call_date)) + '</p>'
     + '<p style="margin:10px 0 0;">' + esc(vars.investor || '') + '</p>'
     + '<p style="font-weight:700;margin:16px 0;">' + S(cfg.heading) + '</p>'
     + introParas
     + '<p>' + amountLine + '</p>'
-    + '<p>Please refer to the attached notice for wire transfer instructions.</p>'
     + subst(cfg.contact || '', vars).split(/\n[ \t]*\n/).filter((p) => p.trim()).map((p) => '<p>' + esc(p.trim()) + '</p>').join('')
     + '<p style="margin-top:16px;">' + esc(cfg.signoff || 'Regards,') + '<br>' + esc(signer || '') + '</p>'
     + '</div>';
