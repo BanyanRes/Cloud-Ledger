@@ -1399,7 +1399,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
   const[basis,setBasis]=useState('commitment');
   const[callDate,setCallDate]=useState(today());
   const[dueDate,setDueDate]=useState('');
-  const[purpose,setPurpose]=useState('');
+  const[purpose,setPurpose]=useState('');const[purposeRollover,setPurposeRollover]=useState('');
   const[preview,setPreview]=useState(null);
   const[busyPrev,setBusyPrev]=useState(false);
   const[saving,setSaving]=useState(false);
@@ -1442,9 +1442,9 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
     if(!(Number(total)>0)){setErr('Enter a total capital call amount greater than zero.');return;}
     setSaving(true);setErr('');setMsg('');
     try{
-      const r=await api.createCapCall(entityId,{total_amount:Number(total),basis,call_date:callDate||null,due_date:dueDate||null,purpose:purpose||null,status:'prepared'});
+      const r=await api.createCapCall(entityId,{total_amount:Number(total),basis,call_date:callDate||null,due_date:dueDate||null,purpose:purpose||null,purpose_rollover:(isCLRF?(purposeRollover||null):null),status:'prepared'});
       await dl(()=>api.getCapCallNoticesZip(entityId,r.id));
-      setMsg('Capital call approved — individual notices prepared (one PDF per investor, downloaded as a ZIP).');setTotal('');setPreview(null);setPurpose('');
+      setMsg('Capital call approved — individual notices prepared (one PDF per investor, downloaded as a ZIP).');setTotal('');setPreview(null);setPurpose('');setPurposeRollover('');
       loadList();await openCall(r.id);
     }catch(e){setErr(e.message);}finally{setSaving(false);}
   };
@@ -1535,7 +1535,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
         </tr></thead>
         <tbody>
           {lines.map((l,i)=>(<tr key={l.id||i}>
-            <td style={S.td}>{l.investor}</td>
+            <td style={S.td}>{l.investor}{l.is_rollover?<span style={{marginLeft:6,fontSize:10,fontWeight:600,padding:'1px 6px',borderRadius:4,background:'rgba(59,130,246,0.15)',color:'#3b82f6',verticalAlign:'middle'}}>rollover</span>:null}</td>
             <td style={S.tdR}>{money(l.commitment_amount)}</td>
             <td style={S.tdR}>{money(l.called_to_date)}</td>
             <td style={S.tdR}>{money(l.uncalled_amount)}</td>
@@ -1629,7 +1629,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
             <thead><tr><th style={S.th}>Investor</th><th style={S.th}>Email</th><th style={S.th}>CC (optional)</th></tr></thead>
             <tbody>
               {recips.map(r=>(<tr key={r.class_id}>
-                <td style={S.td}>{r.investor}</td>
+                <td style={S.td}>{r.investor}{r.is_rollover?<span style={{marginLeft:6,fontSize:10,fontWeight:600,padding:'1px 6px',borderRadius:4,background:'rgba(59,130,246,0.15)',color:'#3b82f6',verticalAlign:'middle'}}>rollover</span>:null}</td>
                 <td style={S.td}><input value={r.email||''} onChange={e=>setRecipField(r.class_id,'email',e.target.value)} placeholder='investor@example.com' style={{...S.inputSm,width:'100%',minWidth:200}}/></td>
                 <td style={S.td}><input value={r.cc_email||''} onChange={e=>setRecipField(r.class_id,'cc_email',e.target.value)} placeholder='optional' style={{...S.inputSm,width:'100%',minWidth:160}}/></td>
               </tr>))}
@@ -1669,7 +1669,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
         <div><label style={S.label}>Notice date</label><input type='date' value={callDate} onChange={e=>{const v=e.target.value;setCallDate(v);if(isCLRF&&v)setDueDate(addBizDays(v,10));}} style={{...S.input,width:160}}/></div>
         <div><label style={S.label}>Due date</label><input type='date' value={dueDate} onChange={e=>setDueDate(e.target.value)} style={{...S.input,width:160}}/></div>
       </div>
-      <div style={{marginTop:12}}><label style={S.label}>Notice wording — use of funds (appears on each investor notice)</label><textarea value={purpose} onChange={e=>setPurpose(e.target.value)} rows={2} placeholder='The funds from this contribution will be used to make investments and pay partnership expenses.' style={{...S.input,maxWidth:760,resize:'vertical',fontFamily:'inherit'}}/></div>
+      <div style={{marginTop:12}}><label style={S.label}>{isCLRF?'Notice wording — use of funds (non-rollover investors)':'Notice wording — use of funds (appears on each investor notice)'}</label><textarea value={purpose} onChange={e=>setPurpose(e.target.value)} rows={2} placeholder='The funds from this contribution will be used to make investments and pay partnership expenses.' style={{...S.input,maxWidth:760,resize:'vertical',fontFamily:'inherit'}}/></div>{isCLRF&&<div style={{marginTop:12}}><label style={S.label}>Notice wording — use of funds (rollover investors)</label><textarea value={purposeRollover} onChange={e=>setPurposeRollover(e.target.value)} rows={2} placeholder='Leave blank to use the non-rollover wording above. Rollover investors rolled their CLIP/Silsbee interests into the fund.' style={{...S.input,maxWidth:760,resize:'vertical',fontFamily:'inherit'}}/></div>}
       {busyPrev&&<div style={{fontSize:12,color:T.textMuted,marginTop:12}}>Calculating…</div>}
       {preview&&<div style={{marginTop:16}}>
         <div style={{fontSize:13,color:T.textMuted,marginBottom:8}}>Allocation preview — {preview.lines.length} investors, ties to ${money(preview.total_amount)}:</div>

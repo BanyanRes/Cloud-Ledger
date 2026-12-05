@@ -81,6 +81,8 @@ function ensureSchema(db) {
   for (const col of ['email_status TEXT', 'email_to TEXT', 'email_cc TEXT', 'email_sent_at TEXT', 'email_error TEXT']) {
     try { db.exec('ALTER TABLE capital_call_lines ADD COLUMN ' + col); } catch (e) { /* column already exists */ }
   }
+  // Second use-of-funds wording, used for rollover investors (added if missing).
+  try { db.exec('ALTER TABLE capital_calls ADD COLUMN purpose_rollover TEXT'); } catch (e) { /* column already exists */ }
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -151,9 +153,35 @@ function pickCalledMap(db, eid, asOf) {
   return stTotal > 0.005 ? stored : gl;
 }
 
+// Rollover investors: those who rolled an existing interest into the fund at its
+// formation (e.g. CLIP / Silsbee limited partners who rolled into CLRF). Derived
+// purely from the GL — a class holding contributed capital as of the fund's FIRST
+// contribution date (the formation roll-up entry). Investors who subscribe new
+// money afterward have no balance at that date, so they are treated as
+// non-rollover. An investor who both rolled an interest in AND added new money
+// (e.g. Chase The Lion, Christopher Johnson) still has a formation balance, so
+// they are correctly flagged rollover. Returns a Set of class_id (numbers); empty
+// for funds with no GL contributions (e.g. CLR Silsbee, whose contributions
+// aren't booked to the GL), so those funds fall back to the single wording.
+function rolloverClassSet(db, eid) {
+  const ph = CONTRIB_ACCTS.map(() => '?').join(',');
+  const row = db.prepare(`
+    SELECT MIN(je.date) AS d
+    FROM journal_lines jl JOIN journal_entries je ON jl.entry_id = je.id
+    WHERE je.entity_id = ? AND jl.account_code IN (${ph})
+  `).get(eid, ...CONTRIB_ACCTS);
+  const inception = row && row.d;
+  if (!inception) return new Set();
+  const bal = calledToDateMap(db, eid, inception);
+  const set = new Set();
+  for (const k of Object.keys(bal)) if (Math.abs(bal[k]) > 0.005) set.add(Number(k));
+  return set;
+}
+
 // Pull the fund's investor commitments (the supporting data for the calc). Called-
 // to-date comes from the GL contribution accounts (calledMap), not a stored field.
 function loadInvestors(db, eid, calledMap) {
+  const rollset = rolloverClassSet(db, eid);
   const rows = db.prepare(`
     SELECT ic.class_id, c.name AS investor, ic.commitment_amount
     FROM investor_commitments ic JOIN dim_classes c ON c.id = ic.class_id
@@ -164,6 +192,7 @@ function loadInvestors(db, eid, calledMap) {
     investor: r.investor,
     commitment_amount: round2(r.commitment_amount),
     called_to_date: round2((calledMap && calledMap[r.class_id]) || 0),
+    is_rollover: rollset.has(Number(r.class_id)),
   }))
   // Drop transferred-out / non-member classes: zero commitment AND zero
   // contributed capital (e.g. Terminal Refrigerating & Warehousing Corp.,
@@ -211,6 +240,7 @@ function computeCalc(db, eid, total, basis, asOf) {
       ownership_pct: totalCommit ? i.commitment_amount / totalCommit : 0,
       this_call,
       remaining_uncalled: round2(uncalled - this_call),
+      is_rollover: !!i.is_rollover,
     };
   });
   const totals = {
@@ -668,10 +698,10 @@ function registerCapitalCallRoutes(app, ctx) {
     const ent = getEntity(eid);
     const noticeCfg = mergeNoticeConfig(ent && ent.name, b.notice_config);
     const info = db.prepare(`INSERT INTO capital_calls
-      (entity_id, call_number, call_date, due_date, total_amount, basis, purpose, notice_config, status, applied, created_at, updated_at, created_by, created_by_name)
-      VALUES (?,?,?,?,?,?,?,?,?,0,?,?,?,?)`).run(
+      (entity_id, call_number, call_date, due_date, total_amount, basis, purpose, purpose_rollover, notice_config, status, applied, created_at, updated_at, created_by, created_by_name)
+      VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)`).run(
       eid, callNumber, b.call_date || null, b.due_date || null, round2(total), basis,
-      b.purpose || null, JSON.stringify(noticeCfg), b.status || 'draft', now, now,
+      b.purpose || null, b.purpose_rollover || null, JSON.stringify(noticeCfg), b.status || 'draft', now, now,
       (req.user && req.user.id) || null, (req.user && req.user.name) || null);
     const callId = info.lastInsertRowid;
     const ins = db.prepare(`INSERT INTO capital_call_lines (call_id, class_id, investor, commitment_amount, called_to_date, this_call, sort_order) VALUES (?,?,?,?,?,?,?)`);
@@ -685,6 +715,7 @@ function registerCapitalCallRoutes(app, ctx) {
     const call = db.prepare('SELECT * FROM capital_calls WHERE id = ? AND entity_id = ?').get(id, eid);
     if (!call) return null;
     const rawLines = db.prepare('SELECT * FROM capital_call_lines WHERE call_id = ? ORDER BY sort_order, id').all(id);
+    const rollset = rolloverClassSet(db, eid);
     const totalCommit = round2(rawLines.reduce((s, l) => s + l.commitment_amount, 0));
     const lines = rawLines.map(l => {
       const uncalled = round2(l.commitment_amount - l.called_to_date);
@@ -693,6 +724,7 @@ function registerCapitalCallRoutes(app, ctx) {
         commitment_amount: round2(l.commitment_amount), called_to_date: round2(l.called_to_date),
         uncalled_amount: uncalled, ownership_pct: totalCommit ? l.commitment_amount / totalCommit : 0,
         this_call: round2(l.this_call), remaining_uncalled: round2(uncalled - l.this_call),
+        is_rollover: rollset.has(Number(l.class_id)),
         email_status: l.email_status || null, email_to: l.email_to || null,
         email_sent_at: l.email_sent_at || null, email_error: l.email_error || null,
       };
@@ -728,12 +760,13 @@ function registerCapitalCallRoutes(app, ctx) {
     const reallocate = (b.total_amount !== undefined && Number(b.total_amount) !== call.total_amount) || (b.basis !== undefined && basis !== call.basis);
     let noticeCfg = call.notice_config;
     if (b.notice_config !== undefined) noticeCfg = JSON.stringify(mergeNoticeConfig(ent && ent.name, b.notice_config));
-    db.prepare(`UPDATE capital_calls SET call_number=?, call_date=?, due_date=?, total_amount=?, basis=?, purpose=?, notice_config=?, status=?, updated_at=? WHERE id=? AND entity_id=?`).run(
+    db.prepare(`UPDATE capital_calls SET call_number=?, call_date=?, due_date=?, total_amount=?, basis=?, purpose=?, purpose_rollover=?, notice_config=?, status=?, updated_at=? WHERE id=? AND entity_id=?`).run(
       b.call_number !== undefined ? b.call_number : call.call_number,
       b.call_date !== undefined ? (b.call_date || null) : call.call_date,
       b.due_date !== undefined ? (b.due_date || null) : call.due_date,
       round2(total), basis,
       b.purpose !== undefined ? (b.purpose || null) : call.purpose,
+      b.purpose_rollover !== undefined ? (b.purpose_rollover || null) : call.purpose_rollover,
       noticeCfg,
       b.status !== undefined ? b.status : call.status,
       now, id, eid);
@@ -784,17 +817,21 @@ function registerCapitalCallRoutes(app, ctx) {
   });
 
   function noticeVars(data, line) {
+    // The use-of-funds sentence that fills {purpose} in the notice intro. Rollover
+    // investors get the rollover wording when it's provided; everyone else (and
+    // rollover investors, if that box is left blank) gets the standard wording.
+    // Falls back to the default sentence when both boxes are empty.
+    const pGen = (data.call.purpose && String(data.call.purpose).trim()) || '';
+    const pRoll = (data.call.purpose_rollover && String(data.call.purpose_rollover).trim()) || '';
+    const chosen = (line.is_rollover ? (pRoll || pGen) : pGen)
+      || 'The funds from this contribution will be used to make investments and pay partnership expenses.';
     return {
       fund: data.fund_name || '',
       investor: line.investor,
       amount: fmtMoney(line.this_call),
       call_date: data.call.call_date,
       due_date: formatLongDate(data.call.due_date),
-      // The use-of-funds sentence that fills {purpose} in the notice intro. Comes
-      // from the call's Purpose box; falls back to the standard wording if blank.
-      purpose: (data.call.purpose && String(data.call.purpose).trim())
-        ? String(data.call.purpose).trim()
-        : 'The funds from this contribution will be used to make investments and pay partnership expenses.',
+      purpose: chosen,
     };
   }
 
@@ -872,7 +909,7 @@ function registerCapitalCallRoutes(app, ctx) {
     const contacts = {};
     for (const c of db.prepare('SELECT class_id, email, cc_email, contact_name FROM capcall_investor_contacts WHERE entity_id = ?').all(eid)) contacts[c.class_id] = c;
     const rows = investors.map((i) => ({
-      class_id: i.class_id, investor: i.investor,
+      class_id: i.class_id, investor: i.investor, is_rollover: !!i.is_rollover,
       email: (contacts[i.class_id] && contacts[i.class_id].email) || '',
       cc_email: (contacts[i.class_id] && contacts[i.class_id].cc_email) || '',
       contact_name: (contacts[i.class_id] && contacts[i.class_id].contact_name) || '',
