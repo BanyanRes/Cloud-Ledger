@@ -627,15 +627,32 @@ async function graphSendMail(mailbox, { to, cc, subject, html, attachments }) {
 
 // HTML cover note that carries the notice PDF. The PDF is the authoritative
 // notice; this is a short, plain accompanying message.
-function noticeEmailHtml(fund, investor, amount, dueLong, signer, isTest) {
+// Renders the full capital-call notice (same wording as the PDF) in the email
+// body: delivery, date, addressee, subject, intro + use-of-funds, amount,
+// remittance, wire instructions, contact and sign-off. The PDF is still attached
+// as the authoritative copy.
+function noticeEmailHtml(cfg, vars, signer, isTest) {
+  cfg = cfg || {};
   const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const S = (t) => esc(subst(t || '', vars));
   const banner = isTest ? '<p style="padding:8px 12px;background:#FEF3C7;border:1px solid #F59E0B;border-radius:6px;color:#92400E;font-weight:600;">TEST — this is a sample capital-call notice for review. Do not remit funds.</p>' : '';
-  return '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111;line-height:1.5;">'
+  const introParas = subst(cfg.intro || '', vars).split(/\n[ \t]*\n/).filter((p) => p.trim()).map((p) => '<p>' + esc(p.trim()) + '</p>').join('');
+  const amt = esc(vars.amount || '');
+  const amountLine = S(cfg.amount_line).replace(amt, '<strong>' + amt + '</strong>');
+  const wireRows = (cfg.wire || []).map((w) => '<tr><td style="padding:1px 16px 1px 0;color:#555;white-space:nowrap;vertical-align:top;">' + esc(w.label || '') + '</td><td style="padding:1px 0;">' + esc(w.value || '') + '</td></tr>').join('');
+  return '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111;line-height:1.5;max-width:640px;">'
     + banner
-    + '<p>Dear ' + esc(investor) + ',</p>'
-    + '<p>Please find attached ' + esc(fund) + '&rsquo;s capital call notice, due ' + esc(dueLong) + '. Your cash contribution for this capital call is <strong>' + esc(amount) + '</strong>.</p>'
-    + '<p>Wire instructions are included in the attached notice. If you have any questions, simply reply to this email.</p>'
-    + '<p>Regards,<br>' + esc(signer) + '</p>'
+    + (cfg.delivery ? '<p style="margin:0 0 10px;color:#666;font-size:12px;letter-spacing:.05em;">' + esc(cfg.delivery) + '</p>' : '')
+    + '<p style="margin:10px 0 0;">' + esc(formatLongDate(vars.call_date)) + '</p>'
+    + '<p style="margin:10px 0 0;">' + esc(vars.investor || '') + '</p>'
+    + '<p style="font-weight:700;margin:16px 0;">' + S(cfg.heading) + '</p>'
+    + introParas
+    + '<p>' + amountLine + '</p>'
+    + '<p>' + S(cfg.remit_intro) + '</p>'
+    + (wireRows ? '<table style="border-collapse:collapse;margin:6px 0;font-size:14px;">' + wireRows + '</table>' : '')
+    + '<p>' + S(cfg.contact) + '</p>'
+    + '<p style="margin-top:16px;">' + esc(cfg.signoff || 'Regards,') + '<br>' + esc(signer || '') + '</p>'
+    + '<p style="margin-top:14px;color:#888;font-size:12px;">A PDF copy of this notice is attached for your records.</p>'
     + '</div>';
 }
 
@@ -971,7 +988,7 @@ function registerCapitalCallRoutes(app, ctx) {
         const out = await graphSendMail(fromMailbox, {
           to: list,
           subject: subjectFor(true),
-          html: noticeEmailHtml(data.fund_name, vars.investor, vars.amount, dueLong, signer, true),
+          html: noticeEmailHtml(data.notice_config, vars, signer, true),
           attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + sample.investor) + ' (SAMPLE).pdf', buffer: pdf }],
         });
         return res.json({ test: true, from: fromMailbox, to: list, ok: out.ok, error: out.ok ? null : out.reason });
@@ -998,7 +1015,7 @@ function registerCapitalCallRoutes(app, ctx) {
         const out = await graphSendMail(fromMailbox, {
           to: c.email, cc: c.cc_email,
           subject: subjectFor(false),
-          html: noticeEmailHtml(data.fund_name, vars.investor, vars.amount, dueLong, signer, false),
+          html: noticeEmailHtml(data.notice_config, vars, signer, false),
           attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + line.investor) + '.pdf', buffer: pdf }],
         });
         const status = out.ok ? 'sent' : 'failed';
