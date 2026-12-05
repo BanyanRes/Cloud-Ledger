@@ -964,7 +964,8 @@ function registerCapitalCallRoutes(app, ctx) {
       if (b.test) {
         const list = (Array.isArray(b.recipients) && b.recipients.length ? b.recipients : splitEmails(settings.test_recipients)).map((s) => String(s).trim()).filter(Boolean);
         if (!list.length) return res.status(400).json({ error: 'Add at least one test recipient (e.g. Jake, Ben, and you).' });
-        const sample = data.lines[0];
+        // Sample a specific investor when asked (b.sample_class_id), else the first.
+        const sample = (b.sample_class_id != null ? data.lines.find(l => Number(l.class_id) === Number(b.sample_class_id)) : null) || data.lines[0];
         const vars = noticeVars(data, sample);
         const pdf = await buildNoticePdf(logoBuf, data.notice_config, vars);
         const out = await graphSendMail(fromMailbox, {
