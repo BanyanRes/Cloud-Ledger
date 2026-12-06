@@ -259,6 +259,7 @@ function defaultNoticeConfig(fundName) {
   return {
     delivery: 'VIA ELECTRONIC DELIVERY',
     heading: '{fund} capital call due {due_date}',
+    greeting: 'Dear {investor},',
     intro: 'Pursuant to Article IV of the {fund} limited partnership agreement, please be advised that the general partner, on behalf of the partnership, is calling a portion of your committed capital. This capital call is due {due_date}.\n\n{purpose}',
     amount_line: 'Your cash contribution to be submitted to the partnership for this capital call is {amount}.',
     remit_intro: 'Please remit payment by wire transfer in US Dollars by the close of business on {due_date} in accordance with the instructions provided below:',
@@ -646,6 +647,7 @@ function noticeEmailHtml(cfg, vars, signer, isTest) {
     + '<p style="margin:10px 0 0;">' + esc(formatLongDate(vars.call_date)) + '</p>'
     + '<p style="margin:10px 0 0;">' + esc(vars.investor || '') + '</p>'
     + '<p style="font-weight:700;margin:16px 0;">' + S(cfg.heading) + '</p>'
+    + (cfg.greeting ? '<p>' + S(cfg.greeting) + '</p>' : '')
     + introParas
     + '<p>' + amountLine + '</p>'
     + subst(cfg.contact || '', vars).split(/\n[ \t]*\n/).filter((p) => p.trim()).map((p) => '<p>' + esc(p.trim()) + '</p>').join('')
