@@ -642,11 +642,9 @@ function noticeEmailHtml(cfg, vars, signer, isTest) {
   const introParas = subst(cfg.intro || '', vars).split(/\n[ \t]*\n/).filter((p) => p.trim()).map((p) => '<p>' + esc(p.trim()) + '</p>').join('');
   const amt = esc(vars.amount || '');
   const amountLine = S(cfg.amount_line).replace(amt, '<strong>' + amt + '</strong>');
+  // Email body opens at the greeting — the letterhead block (delivery line, date,
+  // addressee and subject heading) stays on the attached PDF, not in the email.
   return '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111;line-height:1.5;max-width:640px;">'
-    + (cfg.delivery ? '<p style="margin:0 0 10px;color:#666;font-size:12px;letter-spacing:.05em;">' + esc(cfg.delivery) + '</p>' : '')
-    + '<p style="margin:10px 0 0;">' + esc(formatLongDate(vars.call_date)) + '</p>'
-    + '<p style="margin:10px 0 0;">' + esc(vars.investor || '') + '</p>'
-    + '<p style="font-weight:700;margin:16px 0;">' + S(cfg.heading) + '</p>'
     + (cfg.greeting ? '<p>' + S(cfg.greeting) + '</p>' : '')
     + introParas
     + '<p>' + amountLine + '</p>'
