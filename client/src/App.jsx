@@ -1442,7 +1442,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
     if(!(Number(total)>0)){setErr('Enter a total capital call amount greater than zero.');return;}
     setSaving(true);setErr('');setMsg('');
     try{
-      const r=await api.createCapCall(entityId,{total_amount:Number(total),basis,call_date:callDate||null,due_date:dueDate||null,purpose:purpose||null,purpose_rollover:(isCLRF?(purposeRollover||null):null),status:'prepared'});
+      const r=await api.createCapCall(entityId,{total_amount:Number(total),basis,call_date:callDate||null,due_date:dueDate||null,purpose:purpose||null,purpose_rollover:(isCLRF?(purposeRollover||null):null),notice_config:cfg||undefined,status:'prepared'});
       await dl(()=>api.getCapCallNoticesZip(entityId,r.id));
       setMsg('Capital call approved — individual notices prepared (one PDF per investor, downloaded as a ZIP).');setTotal('');setPreview(null);setPurpose('');setPurposeRollover('');
       loadList();await openCall(r.id);
@@ -1486,6 +1486,8 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
     catch(e){setErr(e.message);}
   };
   useEffect(()=>{ if(open){loadSend();} else {setRecips(null);setSendCfg(null);} },[open?open.call.id:0]);
+  // Load the fund's notice wording into the create form (when no call is open) so the wording boxes are editable at create time.
+  useEffect(()=>{ if(!open){ api.getCapCallSettings(entityId).then(sx=>{ setCfg(c=>c||(sx&&sx.notice_config)||null); }).catch(()=>{}); } },[entityId, open]);
   const setRecipField=(cid,k,v)=>setRecips(rs=>(rs||[]).map(r=>r.class_id===cid?{...r,[k]:v}:r));
   const saveRecips=async()=>{
     setSavingR(true);setErr('');setMsg('');
@@ -1561,7 +1563,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
 
   const cfgText=(label,k,rows)=>(<div style={{marginBottom:12}}>
     <label style={S.label}>{label}</label>
-    <textarea value={(cfg&&cfg[k])||''} onChange={e=>setCfgField(k,e.target.value)} rows={rows||2} style={{...S.input,resize:'vertical',fontFamily:'inherit'}}/>
+    <textarea value={(cfg&&cfg[k])||''} onChange={e=>setCfgField(k,e.target.value)} rows={rows||5} style={{...S.input,resize:'vertical',fontFamily:'inherit',minHeight:120,fontSize:14,lineHeight:1.55}}/>
   </div>);
 
   // ── Detail view for an open call ──
@@ -1598,7 +1600,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
             <div style={{marginBottom:12}}><label style={S.label}>Sign-off</label><input value={cfg.signoff||''} onChange={e=>setCfgField('signoff',e.target.value)} style={S.input}/></div>
           </div>
           {cfgText('Subject heading','heading',1)}{cfgText('Greeting (email)','greeting',1)}
-          {cfgText('Intro paragraph','intro',4)}<div style={{marginBottom:12}}><label style={S.label}>{isCLRF?'Use of funds — non-rollover investors (fills the purpose paragraph)':'Use of funds (fills the purpose paragraph)'}</label><textarea value={purposeOpen} onChange={e=>setPurposeOpen(e.target.value)} rows={2} placeholder='The funds from this contribution will be used to make investments and pay partnership expenses.' style={{...S.input,resize:'vertical',fontFamily:'inherit'}}/></div>{isCLRF&&<div style={{marginBottom:12}}><label style={S.label}>Use of funds — rollover investors</label><textarea value={purposeRollOpen} onChange={e=>setPurposeRollOpen(e.target.value)} rows={2} placeholder='Leave blank to use the non-rollover wording above.' style={{...S.input,resize:'vertical',fontFamily:'inherit'}}/></div>}
+          {cfgText('Intro paragraph','intro',4)}<div style={{marginBottom:12}}><label style={S.label}>{isCLRF?'Use of funds — non-rollover investors (fills the purpose paragraph)':'Use of funds (fills the purpose paragraph)'}</label><textarea value={purposeOpen} onChange={e=>setPurposeOpen(e.target.value)} rows={6} placeholder='The funds from this contribution will be used to make investments and pay partnership expenses.' style={{...S.input,resize:'vertical',fontFamily:'inherit',minHeight:150,fontSize:14,lineHeight:1.55}}/></div>{isCLRF&&<div style={{marginBottom:12}}><label style={S.label}>Use of funds — rollover investors</label><textarea value={purposeRollOpen} onChange={e=>setPurposeRollOpen(e.target.value)} rows={6} placeholder='Leave blank to use the non-rollover wording above.' style={{...S.input,resize:'vertical',fontFamily:'inherit',minHeight:150,fontSize:14,lineHeight:1.55}}/></div>}
           {cfgText('Amount line','amount_line',2)}
           {cfgText('Remittance intro','remit_intro',2)}
           {cfgText('Contact line','contact',2)}
@@ -1669,7 +1671,21 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
         <div><label style={S.label}>Notice date</label><input type='date' value={callDate} onChange={e=>{const v=e.target.value;setCallDate(v);if(v)setDueDate(addBizDays(v,10));}} style={{...S.input,width:160}}/></div>
         <div><label style={S.label}>Due date</label><input type='date' value={dueDate} onChange={e=>setDueDate(e.target.value)} style={{...S.input,width:160}}/></div>
       </div>
-      <div style={{marginTop:12}}><label style={S.label}>{isCLRF?'Notice wording — use of funds (non-rollover investors)':'Notice wording — use of funds (appears on each investor notice)'}</label><textarea value={purpose} onChange={e=>setPurpose(e.target.value)} rows={2} placeholder='The funds from this contribution will be used to make investments and pay partnership expenses.' style={{...S.input,maxWidth:760,resize:'vertical',fontFamily:'inherit'}}/></div>{isCLRF&&<div style={{marginTop:12}}><label style={S.label}>Notice wording — use of funds (rollover investors)</label><textarea value={purposeRollover} onChange={e=>setPurposeRollover(e.target.value)} rows={2} placeholder='Leave blank to use the non-rollover wording above. Rollover investors rolled their CLIP/Silsbee interests into the fund.' style={{...S.input,maxWidth:760,resize:'vertical',fontFamily:'inherit'}}/></div>}
+      <div style={{marginTop:12}}><label style={S.label}>{isCLRF?'Notice wording — use of funds (non-rollover investors)':'Notice wording — use of funds (appears on each investor notice)'}</label><textarea value={purpose} onChange={e=>setPurpose(e.target.value)} rows={6} placeholder='The funds from this contribution will be used to make investments and pay partnership expenses.' style={{...S.input,resize:'vertical',fontFamily:'inherit',minHeight:150,fontSize:14,lineHeight:1.55}}/></div>{isCLRF&&<div style={{marginTop:12}}><label style={S.label}>Notice wording — use of funds (rollover investors)</label><textarea value={purposeRollover} onChange={e=>setPurposeRollover(e.target.value)} rows={6} placeholder='Leave blank to use the non-rollover wording above. Rollover investors rolled their CLIP/Silsbee interests into the fund.' style={{...S.input,resize:'vertical',fontFamily:'inherit',minHeight:150,fontSize:14,lineHeight:1.55}}/></div>}
+      {cfg&&<div style={{marginTop:16,paddingTop:14,borderTop:'1px solid '+T.border}}>
+        <div style={{fontSize:13,fontWeight:600,color:T.text,marginBottom:4}}>Notice wording</div>
+        <div style={{fontSize:12,color:T.textMuted,marginBottom:12}}>Edit the wording below before preparing — it flows into every investor notice. Pre-filled from your most recent call.</div>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(320px,1fr))',gap:12}}>
+          <div style={{marginBottom:12}}><label style={S.label}>Delivery line</label><input value={cfg.delivery||''} onChange={e=>setCfgField('delivery',e.target.value)} style={S.input}/></div>
+          <div style={{marginBottom:12}}><label style={S.label}>Sign-off</label><input value={cfg.signoff||''} onChange={e=>setCfgField('signoff',e.target.value)} style={S.input}/></div>
+        </div>
+        {cfgText('Subject heading','heading',2)}
+        {cfgText('Greeting (email)','greeting',2)}
+        {cfgText('Intro paragraph','intro',6)}
+        {cfgText('Amount line','amount_line',3)}
+        {cfgText('Remittance intro','remit_intro',3)}
+        {cfgText('Contact line','contact',4)}
+      </div>}
       {busyPrev&&<div style={{fontSize:12,color:T.textMuted,marginTop:12}}>Calculating…</div>}
       {preview&&<div style={{marginTop:16}}>
         <div style={{fontSize:13,color:T.textMuted,marginBottom:8}}>Allocation preview — {preview.lines.length} investors, ties to ${money(preview.total_amount)}:</div>

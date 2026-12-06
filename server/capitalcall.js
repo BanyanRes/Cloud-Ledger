@@ -904,9 +904,16 @@ function registerCapitalCallRoutes(app, ctx) {
   }
 
   app.get('/api/entities/:eid/capital-calls-settings', auth, entAccess, roles, (req, res) => {
-    const s = getSettings(parseInt(req.params.eid));
+    const eid = parseInt(req.params.eid);
+    const s = getSettings(eid);
     const creds = graphCredsForMailbox(s.from_mailbox);
-    res.json({ ...s, from_tenant: creds.label, graph_configured: graphConfiguredForMailbox(s.from_mailbox) });
+    const ent = getEntity(eid);
+    // Prefill the notice wording from the most recent call (so edits carry forward),
+    // falling back to the fund default. Lets the create form show the wording boxes.
+    const last = db.prepare('SELECT notice_config FROM capital_calls WHERE entity_id = ? ORDER BY call_number DESC, id DESC LIMIT 1').get(eid);
+    let stored = {}; try { stored = JSON.parse((last && last.notice_config) || '{}'); } catch { stored = {}; }
+    const notice_config = mergeNoticeConfig(ent && ent.name, stored);
+    res.json({ ...s, from_tenant: creds.label, graph_configured: graphConfiguredForMailbox(s.from_mailbox), notice_config });
   });
   app.put('/api/entities/:eid/capital-calls-settings', auth, entAccess, roles, (req, res) => {
     const eid = parseInt(req.params.eid);
