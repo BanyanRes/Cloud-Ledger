@@ -1408,7 +1408,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
   const[open,setOpen]=useState(null);
   const[busyOpen,setBusyOpen]=useState(false);
   const[cfg,setCfg]=useState(null);
-  const[savingCfg,setSavingCfg]=useState(false);
+  const[savingCfg,setSavingCfg]=useState(false);const[purposeOpen,setPurposeOpen]=useState('');const[purposeRollOpen,setPurposeRollOpen]=useState('');
   const[gen,setGen]=useState(false);
   const[applying,setApplying]=useState(false);
   const[recips,setRecips]=useState(null);
@@ -1451,7 +1451,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
 
   const openCall=async(id)=>{
     setBusyOpen(true);setErr('');setMsg('');
-    try{const d=await api.getCapCall(entityId,id);setOpen(d);setCfg(d.notice_config);}
+    try{const d=await api.getCapCall(entityId,id);setOpen(d);setCfg(d.notice_config);setPurposeOpen((d.call&&d.call.purpose)||'');setPurposeRollOpen((d.call&&d.call.purpose_rollover)||'');}
     catch(e){setErr(e.message);}finally{setBusyOpen(false);}
   };
   const closeCall=()=>{setOpen(null);setCfg(null);setMsg('');loadList();};
@@ -1465,7 +1465,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
 
   const saveCfg=async()=>{
     if(!open)return;setSavingCfg(true);setErr('');setMsg('');
-    try{await api.updateCapCall(entityId,open.call.id,{notice_config:cfg});setMsg('Notice wording saved.');}
+    try{await api.updateCapCall(entityId,open.call.id,{notice_config:cfg,purpose:purposeOpen||null,purpose_rollover:(isCLRF?(purposeRollOpen||null):null)});setOpen(o=>o&&({...o,call:{...o.call,purpose:purposeOpen||null,purpose_rollover:(isCLRF?(purposeRollOpen||null):null)}}));setMsg('Notice wording saved.');}
     catch(e){setErr(e.message);}finally{setSavingCfg(false);}
   };
   const genNotices=async()=>{
@@ -1598,7 +1598,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
             <div style={{marginBottom:12}}><label style={S.label}>Sign-off</label><input value={cfg.signoff||''} onChange={e=>setCfgField('signoff',e.target.value)} style={S.input}/></div>
           </div>
           {cfgText('Subject heading','heading',1)}
-          {cfgText('Intro paragraph','intro',4)}
+          {cfgText('Intro paragraph','intro',4)}<div style={{marginBottom:12}}><label style={S.label}>{isCLRF?'Use of funds — non-rollover investors (fills the purpose paragraph)':'Use of funds (fills the purpose paragraph)'}</label><textarea value={purposeOpen} onChange={e=>setPurposeOpen(e.target.value)} rows={2} placeholder='The funds from this contribution will be used to make investments and pay partnership expenses.' style={{...S.input,resize:'vertical',fontFamily:'inherit'}}/></div>{isCLRF&&<div style={{marginBottom:12}}><label style={S.label}>Use of funds — rollover investors</label><textarea value={purposeRollOpen} onChange={e=>setPurposeRollOpen(e.target.value)} rows={2} placeholder='Leave blank to use the non-rollover wording above.' style={{...S.input,resize:'vertical',fontFamily:'inherit'}}/></div>}
           {cfgText('Amount line','amount_line',2)}
           {cfgText('Remittance intro','remit_intro',2)}
           {cfgText('Contact line','contact',2)}
