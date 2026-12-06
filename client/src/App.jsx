@@ -1489,7 +1489,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
   const setRecipField=(cid,k,v)=>setRecips(rs=>(rs||[]).map(r=>r.class_id===cid?{...r,[k]:v}:r));
   const saveRecips=async()=>{
     setSavingR(true);setErr('');setMsg('');
-    try{await api.saveCapCallRecipients(entityId,(recips||[]).map(r=>({class_id:r.class_id,email:r.email,cc_email:r.cc_email,contact_name:r.contact_name})));
+    try{await api.saveCapCallRecipients(entityId,(recips||[]).map(r=>({class_id:r.class_id,email:r.email,cc_email:r.cc_email,contact_name:r.contact_name,is_rollover:r.is_rollover})));
       await api.saveCapCallSettings(entityId,{from_mailbox:sendCfg.from_mailbox,from_name:sendCfg.from_name,test_recipients:testTo});
       setMsg('Investor emails saved.');await loadSend();}
     catch(e){setErr(e.message);}finally{setSavingR(false);}
@@ -1626,12 +1626,12 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
         {sendCfg&&<div style={{fontSize:12,color:T.textMuted,marginBottom:12}}>Sent from <strong style={{color:T.textBright}}>{sendCfg.from_mailbox}</strong> ({sendCfg.from_tenant} tenant). {sendCfg.graph_configured?'Each investor is emailed their own notice PDF.':<span style={{color:'#d97706'}}>Email isn’t configured for this mailbox yet.</span>}</div>}
         {recips&&<div style={{...scrollBox(),maxHeight:320,marginBottom:12}} className='cl-scroll'>
           <table style={S.table}>
-            <thead><tr><th style={S.th}>Investor</th><th style={S.th}>Addressed as (name on notice)</th><th style={S.th}>Email</th><th style={S.th}>CC (optional)</th></tr></thead>
+            <thead><tr><th style={S.th}>Investor</th><th style={S.th}>Addressed as (name on notice)</th><th style={S.th}>Email</th><th style={S.th}>CC (optional)</th><th style={S.th}>Rollover</th></tr></thead>
             <tbody>
               {recips.map(r=>(<tr key={r.class_id}>
                 <td style={S.td}>{r.investor}{r.is_rollover?<span style={{marginLeft:6,fontSize:10,fontWeight:600,padding:'1px 6px',borderRadius:4,background:'rgba(59,130,246,0.15)',color:'#3b82f6',verticalAlign:'middle'}}>rollover</span>:null}</td>
                 <td style={S.td}><input value={r.contact_name||''} onChange={e=>setRecipField(r.class_id,'contact_name',e.target.value)} placeholder='e.g. Britta Biesecker' style={{...S.inputSm,width:'100%',minWidth:150}}/></td><td style={S.td}><input value={r.email||''} onChange={e=>setRecipField(r.class_id,'email',e.target.value)} placeholder='investor@example.com' style={{...S.inputSm,width:'100%',minWidth:200}}/></td>
-                <td style={S.td}><input value={r.cc_email||''} onChange={e=>setRecipField(r.class_id,'cc_email',e.target.value)} placeholder='optional' style={{...S.inputSm,width:'100%',minWidth:160}}/></td>
+                <td style={S.td}><input value={r.cc_email||''} onChange={e=>setRecipField(r.class_id,'cc_email',e.target.value)} placeholder='optional' style={{...S.inputSm,width:'100%',minWidth:160}}/></td><td style={{...S.td,textAlign:'center'}}><input type='checkbox' checked={!!r.is_rollover} onChange={e=>setRecipField(r.class_id,'is_rollover',e.target.checked)}/></td>
               </tr>))}
             </tbody>
           </table>

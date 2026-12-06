@@ -83,6 +83,8 @@ function ensureSchema(db) {
   }
   // Second use-of-funds wording, used for rollover investors (added if missing).
   try { db.exec('ALTER TABLE capital_calls ADD COLUMN purpose_rollover TEXT'); } catch (e) { /* column already exists */ }
+  // Explicit per-investor rollover flag (added if missing).
+  try { db.exec('ALTER TABLE capcall_investor_contacts ADD COLUMN is_rollover INTEGER'); } catch (e) { /* column already exists */ }
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -153,28 +155,17 @@ function pickCalledMap(db, eid, asOf) {
   return stTotal > 0.005 ? stored : gl;
 }
 
-// Rollover investors: those who rolled an existing interest into the fund at its
-// formation (e.g. CLIP / Silsbee limited partners who rolled into CLRF). Derived
-// purely from the GL — a class holding contributed capital as of the fund's FIRST
-// contribution date (the formation roll-up entry). Investors who subscribe new
-// money afterward have no balance at that date, so they are treated as
-// non-rollover. An investor who both rolled an interest in AND added new money
-// (e.g. Chase The Lion, Christopher Johnson) still has a formation balance, so
-// they are correctly flagged rollover. Returns a Set of class_id (numbers); empty
-// for funds with no GL contributions (e.g. CLR Silsbee, whose contributions
-// aren't booked to the GL), so those funds fall back to the single wording.
+// Rollover investors: those who exchanged an existing CLIP or Silsbee interest
+// for a fund interest (vs. new-money subscribers). This is an explicit, editable
+// flag per investor class (capcall_investor_contacts.is_rollover = 1), seeded from
+// the authoritative CLIP/Silsbee rollover subscription roster and maintained in
+// the recipients table — NOT derived from the GL (opening capital at formation
+// also covers new subscribers, so the GL over-counts). Returns a Set of class_id.
 function rolloverClassSet(db, eid) {
-  const ph = CONTRIB_ACCTS.map(() => '?').join(',');
-  const row = db.prepare(`
-    SELECT MIN(je.date) AS d
-    FROM journal_lines jl JOIN journal_entries je ON jl.entry_id = je.id
-    WHERE je.entity_id = ? AND jl.account_code IN (${ph})
-  `).get(eid, ...CONTRIB_ACCTS);
-  const inception = row && row.d;
-  if (!inception) return new Set();
-  const bal = calledToDateMap(db, eid, inception);
   const set = new Set();
-  for (const k of Object.keys(bal)) if (Math.abs(bal[k]) > 0.005) set.add(Number(k));
+  for (const r of db.prepare('SELECT class_id FROM capcall_investor_contacts WHERE entity_id = ? AND is_rollover = 1').all(eid)) {
+    if (r.class_id != null) set.add(Number(r.class_id));
+  }
   return set;
 }
 
@@ -946,13 +937,13 @@ function registerCapitalCallRoutes(app, ctx) {
     const eid = parseInt(req.params.eid);
     const rows = Array.isArray(req.body.recipients) ? req.body.recipients : [];
     const now = new Date().toISOString();
-    const up = db.prepare(`INSERT INTO capcall_investor_contacts (entity_id, class_id, email, cc_email, contact_name, updated_at)
-      VALUES (?,?,?,?,?,?)
-      ON CONFLICT(entity_id, class_id) DO UPDATE SET email=excluded.email, cc_email=excluded.cc_email, contact_name=excluded.contact_name, updated_at=excluded.updated_at`);
+    const up = db.prepare(`INSERT INTO capcall_investor_contacts (entity_id, class_id, email, cc_email, contact_name, is_rollover, updated_at)
+      VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(entity_id, class_id) DO UPDATE SET email=excluded.email, cc_email=excluded.cc_email, contact_name=excluded.contact_name, is_rollover=excluded.is_rollover, updated_at=excluded.updated_at`);
     const tx = db.transaction(() => {
       for (const r of rows) {
         if (r.class_id == null) continue;
-        up.run(eid, r.class_id, (r.email || '').trim() || null, (r.cc_email || '').trim() || null, (r.contact_name || '').trim() || null, now);
+        up.run(eid, r.class_id, (r.email || '').trim() || null, (r.cc_email || '').trim() || null, (r.contact_name || '').trim() || null, (r.is_rollover ? 1 : 0), now);
       }
     });
     tx();
