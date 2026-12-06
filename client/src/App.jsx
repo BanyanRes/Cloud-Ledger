@@ -1433,7 +1433,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
     return()=>{cancelled=true;};
   },[total,basis,entityId]);
   // CLRF: default the due date to 10 business days after the notice date.
-  useEffect(()=>{ if(isCLRF&&callDate&&!dueDate) setDueDate(addBizDays(callDate,10)); },[]);
+  useEffect(()=>{ if(callDate&&!dueDate) setDueDate(addBizDays(callDate,10)); },[]);
 
   const dl=async(fn)=>{try{const out=await fn();if(!out)return;const url=URL.createObjectURL(out.blob);const a=document.createElement('a');a.href=url;a.download=out.filename;a.click();URL.revokeObjectURL(url);}catch(e){setErr(e.message);}};
   const exportPreviewXlsx=async()=>{if(!(Number(total)>0))return;setBusyXl(true);setErr('');try{await dl(()=>api.getCapCallPreviewExcel(entityId,Number(total),basis,callDate,dueDate));}finally{setBusyXl(false);}};
@@ -1666,7 +1666,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
       <div style={{display:'flex',gap:12,alignItems:'flex-end',flexWrap:'wrap'}}>
         <div><label style={S.label}>Total capital call ($)</label><input type='number' value={total} onChange={e=>setTotal(e.target.value)} placeholder='e.g. 500000' style={{...S.input,width:180}}/></div>
         <div><label style={S.label}>Allocation basis</label><select value={basis} onChange={e=>setBasis(e.target.value)} style={{...S.select,width:210}}><option value='commitment'>Pro-rata by committed capital</option><option value='uncalled'>Pro-rata by remaining uncalled</option></select></div>
-        <div><label style={S.label}>Notice date</label><input type='date' value={callDate} onChange={e=>{const v=e.target.value;setCallDate(v);if(isCLRF&&v)setDueDate(addBizDays(v,10));}} style={{...S.input,width:160}}/></div>
+        <div><label style={S.label}>Notice date</label><input type='date' value={callDate} onChange={e=>{const v=e.target.value;setCallDate(v);if(v)setDueDate(addBizDays(v,10));}} style={{...S.input,width:160}}/></div>
         <div><label style={S.label}>Due date</label><input type='date' value={dueDate} onChange={e=>setDueDate(e.target.value)} style={{...S.input,width:160}}/></div>
       </div>
       <div style={{marginTop:12}}><label style={S.label}>{isCLRF?'Notice wording — use of funds (non-rollover investors)':'Notice wording — use of funds (appears on each investor notice)'}</label><textarea value={purpose} onChange={e=>setPurpose(e.target.value)} rows={2} placeholder='The funds from this contribution will be used to make investments and pay partnership expenses.' style={{...S.input,maxWidth:760,resize:'vertical',fontFamily:'inherit'}}/></div>{isCLRF&&<div style={{marginTop:12}}><label style={S.label}>Notice wording — use of funds (rollover investors)</label><textarea value={purposeRollover} onChange={e=>setPurposeRollover(e.target.value)} rows={2} placeholder='Leave blank to use the non-rollover wording above. Rollover investors rolled their CLIP/Silsbee interests into the fund.' style={{...S.input,maxWidth:760,resize:'vertical',fontFamily:'inherit'}}/></div>}
