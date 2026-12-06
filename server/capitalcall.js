@@ -653,17 +653,8 @@ function noticeEmailHtml(cfg, vars, signer, isTest) {
     + introParas
     + '<p>' + amountLine + '</p>'
     + subst(cfg.contact || '', vars).split(/\n[ \t]*\n/).filter((p) => p.trim()).map((p) => '<p>' + esc(p.trim()) + '</p>').join('')
-    + '<p style="margin-top:16px;margin-bottom:6px;">' + esc(cfg.signoff || 'Regards,') + '</p>'
-    + '<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#111;margin-top:4px;"><tr>'
-    + '<td style="vertical-align:top;padding-right:14px;border-right:2px solid #16365c;"><img src="cid:clrlogo" width="132" alt="County Line Rail" style="display:block;border:0;"></td>'
-    + '<td style="vertical-align:top;padding-left:14px;line-height:1.45;">'
-    + '<div style="font-weight:700;font-size:15px;color:#111;">Jake Rucker</div>'
-    + '<div style="margin-bottom:8px;">Vice President of Real Estate</div>'
-    + '<div><strong>M:</strong> 805.620.2409</div>'
-    + '<div>2381 Rosecrans Ave Suite 425, El Segundo, CA 90245</div>'
-    + '<div><a href="https://clrail.com" style="color:#9b2d2d;text-decoration:none;">clrail.com</a></div>'
-    + '</td></tr></table>'
-    + '<p style="margin-top:14px;color:#8a8a8a;font-size:11px;line-height:1.4;max-width:640px;">IMPORTANT: This message is confidential. It may also be privileged or otherwise protected by work product immunity or other legal rules. If you have received it by mistake, please let us know by e-mail reply and delete it from your system; you may not copy this message or disclose its contents to anyone. The integrity and security of this message cannot be guaranteed on the Internet.</p>'
+    + '<p style="margin-top:16px;margin-bottom:10px;font-family:Calibri,Arial,sans-serif;">' + esc(cfg.signoff || 'Regards,') + '</p>'
+    + '<table border="0" cellspacing="0" cellpadding="0" width="600" style="width:600px;border-collapse:collapse;"><tr><td style="padding:0;"><table border="0" cellspacing="0" cellpadding="0" style="border-collapse:collapse;"><tr><td valign="top" style="padding:0 10px 0 0;"><a href="https://img.newoldstamp.com/r/580526/p" target="_blank"><img border="0" width="68" height="86" style="width:68px;height:86px;display:block;" src="https://img.newoldstamp.com/p/580526?t=85" alt="County Line Rail"></a></td><td valign="top" style="border-left:1px solid #0F3471;padding:0 0 0 10px;"><table border="0" cellspacing="0" cellpadding="0" style="border-collapse:collapse;"><tr><td style="padding:0;line-height:15px;"><b><span style="font-size:9pt;font-family:Verdana,Arial,sans-serif;color:#2B2B2B;">Jake Rucker</span></b></td></tr><tr><td style="padding:0;line-height:14px;"><span style="font-size:8.5pt;font-family:Verdana,Arial,sans-serif;color:#2B2B2B;">Vice President of Real Estate</span></td></tr><tr><td style="padding:10px 0 0 0;line-height:14px;"><a href="tel:8056202409" style="text-decoration:none;"><span style="font-size:8.5pt;font-family:Verdana,Arial,sans-serif;color:#2B2B2B;">M: 805.620.2409</span></a></td></tr><tr><td style="padding:0;line-height:14px;"><span style="font-size:8.5pt;font-family:Verdana,Arial,sans-serif;color:#2B2B2B;">2381 Rosecrans Ave Suite 425, El Segundo, CA 90245</span></td></tr><tr><td style="padding:0;line-height:14px;"><a href="https://clrail.com" target="_blank" style="text-decoration:none;"><span style="font-size:8.5pt;font-family:Verdana,Arial,sans-serif;color:#2B2B2B;">clrail.com</span></a></td></tr><tr><td style="padding:10px 0 0 0;"><a href="https://img.newoldstamp.com/r/580526/linkedin" target="_blank"><img border="0" width="18" height="18" style="width:18px;height:18px;display:block;" src="https://img.newoldstamp.com/i/18/0/1/0f3471/106.png?t=8c" alt="LinkedIn"></a></td></tr></table></td></tr></table></td></tr><tr><td style="padding:10px 0 0 0;"><img border="0" width="350" height="1" style="width:350px;height:1px;display:block;" src="https://img.newoldstamp.com/b/580526?t=ee" alt=""></td></tr><tr><td style="padding:10px 0 0 0;"><span style="font-size:7.5pt;font-family:Verdana,Arial,sans-serif;color:#7D7979;">IMPORTANT: This message is confidential. It may also be privileged or otherwise protected by work product immunity or other legal rules. If you have received it by mistake, please let us know by e-mail reply and delete it from your system; you may not copy this message or disclose its contents to anyone. The integrity and security of this message cannot be guaranteed on the Internet.</span></td></tr></table>'
     + '</div>';
 }
 
@@ -985,8 +976,6 @@ function registerCapitalCallRoutes(app, ctx) {
       }
       const signer = settings.from_name || data.fund_name || 'County Line Rail Fund';
       const logoBuf = fs.readFileSync(resolveLogo(templatesDir));
-      let sigLogoBuf = null; try { sigLogoBuf = fs.readFileSync(path.join(__dirname, 'assets', 'auto-email-signature.png')); } catch (e) { sigLogoBuf = null; }
-      const sigAtt = sigLogoBuf ? [{ filename: 'clr-logo.png', buffer: sigLogoBuf, contentType: 'image/png', contentId: 'clrlogo' }] : [];
       const dueLong = formatLongDate(data.call.due_date);
       const subjectFor = (isTest) => (isTest ? '[TEST] ' : '') + (data.fund_name || 'Fund') + ' — Capital Call Notice' + (data.call.due_date ? ' (due ' + dueLong + ')' : '');
 
@@ -1002,7 +991,7 @@ function registerCapitalCallRoutes(app, ctx) {
           to: list,
           subject: subjectFor(true),
           html: noticeEmailHtml(data.notice_config, vars, signer, true),
-          attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + sample.investor) + ' (SAMPLE).pdf', buffer: pdf }].concat(sigAtt),
+          attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + sample.investor) + ' (SAMPLE).pdf', buffer: pdf }],
         });
         return res.json({ test: true, from: fromMailbox, to: list, ok: out.ok, error: out.ok ? null : out.reason });
       }
@@ -1029,7 +1018,7 @@ function registerCapitalCallRoutes(app, ctx) {
           to: c.email, cc: c.cc_email,
           subject: subjectFor(false),
           html: noticeEmailHtml(data.notice_config, vars, signer, false),
-          attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + line.investor) + '.pdf', buffer: pdf }].concat(sigAtt),
+          attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + line.investor) + '.pdf', buffer: pdf }],
         });
         const status = out.ok ? 'sent' : 'failed';
         updLine.run(status, c.email, c.cc_email || null, out.ok ? now : null, out.ok ? null : out.reason, line.id);
