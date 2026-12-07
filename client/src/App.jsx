@@ -1408,7 +1408,7 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
   const[open,setOpen]=useState(null);
   const[busyOpen,setBusyOpen]=useState(false);
   const[cfg,setCfg]=useState(null);
-  const[savingCfg,setSavingCfg]=useState(false);const[purposeOpen,setPurposeOpen]=useState('');const[purposeRollOpen,setPurposeRollOpen]=useState('');
+  const[savingCfg,setSavingCfg]=useState(false);const[purposeOpen,setPurposeOpen]=useState('');const[purposeRollOpen,setPurposeRollOpen]=useState('');const[openCallDate,setOpenCallDate]=useState('');const[openDueDate,setOpenDueDate]=useState('');const[savingDates,setSavingDates]=useState(false);
   const[gen,setGen]=useState(false);
   const[applying,setApplying]=useState(false);
   const[recips,setRecips]=useState(null);
@@ -1451,10 +1451,15 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
 
   const openCall=async(id)=>{
     setBusyOpen(true);setErr('');setMsg('');
-    try{const d=await api.getCapCall(entityId,id);setOpen(d);setCfg(d.notice_config);setPurposeOpen((d.call&&d.call.purpose)||'');setPurposeRollOpen((d.call&&d.call.purpose_rollover)||'');}
+    try{const d=await api.getCapCall(entityId,id);setOpen(d);setCfg(d.notice_config);setPurposeOpen((d.call&&d.call.purpose)||'');setPurposeRollOpen((d.call&&d.call.purpose_rollover)||'');setOpenCallDate((d.call&&d.call.call_date)||'');setOpenDueDate((d.call&&d.call.due_date)||'');}
     catch(e){setErr(e.message);}finally{setBusyOpen(false);}
   };
   const closeCall=()=>{setOpen(null);setCfg(null);setMsg('');loadList();};
+  const saveDates=async()=>{
+    if(!open)return;setSavingDates(true);setErr('');setMsg('');
+    try{await api.updateCapCall(entityId,open.call.id,{call_date:openCallDate||null,due_date:openDueDate||null});setMsg('Dates updated.');await openCall(open.call.id);loadList();}
+    catch(e){setErr(e.message);}finally{setSavingDates(false);}
+  };
 
   const del=async(id)=>{
     if(!window.confirm('Delete this capital call and its calculation? This cannot be undone.'))return;
@@ -1579,6 +1584,12 @@ function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
       </div>
       {err&&<div style={{...S.err,marginBottom:12}}>{err}</div>}
       {msg&&<div style={{...S.success,marginBottom:12}}>{msg}</div>}
+      <div style={{...S.card,display:'flex',gap:16,alignItems:'flex-end',flexWrap:'wrap'}}>
+        <div><label style={S.label}>Notice date</label><input type='date' value={openCallDate||''} onChange={e=>{const v=e.target.value;setOpenCallDate(v);if(v)setOpenDueDate(addBizDays(v,10));}} style={{...S.input,width:170}}/></div>
+        <div><label style={S.label}>Due date</label><input type='date' value={openDueDate||''} onChange={e=>setOpenDueDate(e.target.value)} style={{...S.input,width:170}}/></div>
+        <button style={{...S.btnP,opacity:savingDates?0.6:1}} disabled={savingDates||!canEdit} onClick={saveDates}>{savingDates?'Saving…':'Save dates'}</button>
+        <div style={{fontSize:12,color:T.textMuted,flexBasis:'100%'}}>Due date auto-fills to 10 business days after the notice date; adjust either as needed. Updating dates refreshes the notices (amounts are unchanged).</div>
+      </div>
 
       <div style={{...S.card}}>
         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:10,marginBottom:4}}>
