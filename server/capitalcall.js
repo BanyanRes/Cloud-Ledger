@@ -995,7 +995,7 @@ function registerCapitalCallRoutes(app, ctx) {
           to: list,
           subject: subjectFor(true),
           html: noticeEmailHtml(data.notice_config, vars, signer, true),
-          attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + sample.investor) + ' (SAMPLE).pdf', buffer: pdf }].concat(sigImgs),
+          attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + sample.investor) + '.pdf', buffer: pdf }].concat(sigImgs),
         });
         return res.json({ test: true, from: fromMailbox, to: list, ok: out.ok, error: out.ok ? null : out.reason });
       }
