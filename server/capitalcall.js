@@ -1010,6 +1010,8 @@ function registerCapitalCallRoutes(app, ctx) {
 
       // Real send — requires explicit confirmation from the user.
       if (!b.confirm) return res.status(400).json({ error: 'Confirmation required to send notices to investors.' });
+      // Optional extra CC applied to every notice (e.g. the sender copies themselves).
+      const ccAll = (Array.isArray(b.cc_all) ? b.cc_all : (b.cc_all ? [b.cc_all] : [])).map((x) => String(x).trim()).filter(Boolean);
       const only = Array.isArray(b.class_ids) && b.class_ids.length ? new Set(b.class_ids.map(Number)) : null;
       const contacts = {};
       for (const c of db.prepare('SELECT class_id, email, cc_email FROM capcall_investor_contacts WHERE entity_id = ?').all(eid)) contacts[c.class_id] = c;
@@ -1027,13 +1029,13 @@ function registerCapitalCallRoutes(app, ctx) {
         const vars = noticeVars(data, line);
         const pdf = await buildNoticePdf(logoBuf, data.notice_config, vars);
         const out = await graphSendMail(fromMailbox, {
-          to: c.email, cc: c.cc_email,
+          to: c.email, cc: [c.cc_email, ...ccAll].filter(Boolean).join(', ') || null,
           subject: subjectFor(false),
           html: noticeEmailHtml(data.notice_config, vars, signer, false),
           attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + line.investor) + '.pdf', buffer: pdf }].concat(sigImgs),
         });
         const status = out.ok ? 'sent' : 'failed';
-        updLine.run(status, c.email, c.cc_email || null, out.ok ? now : null, out.ok ? null : out.reason, line.id);
+        updLine.run(status, c.email, [c.cc_email, ...ccAll].filter(Boolean).join(', ') || null, out.ok ? now : null, out.ok ? null : out.reason, line.id);
         results.push({ class_id: line.class_id, investor: line.investor, email: c.email, status, error: out.ok ? null : out.reason });
       }
       const sent = results.filter((r) => r.status === 'sent').length;
