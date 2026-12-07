@@ -134,7 +134,7 @@ function applyBalanceStrip(ctx, ent, opts, childRows) {
 
 function categorize(a) {
   const c = String(a.code || ''); const n = String(a.name || '').toLowerCase();
-  if (c.startsWith('39') || c === '31000' || /retained earning/.test(n)) return 're';
+  if (c.startsWith('39') || c === '31000' || /retained earning|comprehensive income/.test(n)) return 're';
   if (c.startsWith('33') || /^distribution/.test(n)) return 'distrib';
   return 'contrib';
 }
@@ -267,13 +267,13 @@ function computeEquity(ctx, eid, p) {
     "SELECT je.date AS date, jl.account_code AS code, jl.debit AS debit, jl.credit AS credit, " +
     "je.memo AS memo, jl.description AS descr " +
     "FROM journal_lines jl JOIN journal_entries je ON je.id = jl.entry_id " +
-    "WHERE je.entity_id = ? AND jl.account_code IN (" + ph + ") " +
-    "ORDER BY je.date, je.entry_num, jl.id").all(eid, ...codes);
+    "WHERE je.entity_id = ? AND jl.account_code IN (" + ph + ") AND je.date <= ? " +
+    "ORDER BY je.date, je.entry_num, jl.id").all(eid, ...codes, p.tbAsOf);
   const niRows = db.prepare(
     "SELECT substr(je.date,1,4) AS yr, SUM(jl.credit - jl.debit) AS ni " +
     "FROM journal_lines jl JOIN journal_entries je ON je.id = jl.entry_id " +
     "JOIN accounts a ON a.entity_id = je.entity_id AND a.code = jl.account_code " +
-    "WHERE je.entity_id = ? AND a.type IN ('Revenue','Expense') GROUP BY yr").all(eid);
+    "WHERE je.entity_id = ? AND a.type IN ('Revenue','Expense') AND je.date <= ? GROUP BY yr").all(eid, p.tbAsOf);
 
   const memberNames = [];
   for (const [, m] of meta) if (m.cat === 'contrib' && !memberNames.includes(m.member)) memberNames.push(m.member);
@@ -352,29 +352,12 @@ function renderEqRF(wb, d) {
   const ws = wb.addWorksheet('EQ RF');
   ws.getCell('A1').value = d.ent.name; ws.getCell('A1').font = F({ bold: true });
   ws.getCell('A2').value = 'Equity Rollforward'; ws.getCell('A2').font = F();
-  ws.getCell('A3').value = 'Year Ended December 31, ' + d.p.year; ws.getCell('A3').font = F();
+  ws.getCell('A3').value = (d.p.mode === 'monthly' ? ('Period Ended ' + d.p.clsDate) : ('Year Ended December 31, ' + d.p.year)); ws.getCell('A3').font = F();
   ws.getCell('A4').value = '(Unaudited)'; ws.getCell('A4').font = F();
   const lastY = eq.years[eq.years.length - 1];
-  // Only members with a balance at year-end are shown (mirroring CLA — members
-  // that fully exited show nothing). Dropping zero-balance members never changes
-  // the Total, so the TB tie is preserved.
-  const withBal = eq.memberNames.filter((n) => Math.abs(eq.memberEnd[n][lastY] || 0) >= 0.005);
-  // Surviving members hold positive contributed capital at year-end. A member whose
-  // capital was fully bought out during the year (a former owner) is "exited": its
-  // entire equity is folded into the opening balance (net assets acquired), mirroring
-  // how the CLA packages present a mid-year buyout — the exited member is not shown.
-  const contribEnd = (n) => eq.years.reduce((s, y) => s + ((eq.act[y] && eq.act[y][n] && eq.act[y][n].contrib) || 0), 0);
-  const survivors = withBal.filter((n) => contribEnd(n) > 0.005);
-  const members = survivors.length ? survivors : withBal;
-  const exitedEnding = r2(withBal.filter((n) => !members.includes(n)).reduce((s, n) => s + (eq.memberEnd[n][lastY] || 0), 0));
-  // Single surviving member: no separate Retained Earnings column — the sole member
-  // column carries net income and the folded-in exited equity.
-  const single = members.length === 1;
-  // Roll forward from a configured start year (e.g. an entity acquired mid-stream):
-  // the opening balance is the cumulative equity through the prior year-end, and
-  // only activity from the start year on is shown. Defaults to the first year with
-  // any activity, so leading zero-activity years (e.g. a stray early-dated entry)
-  // are not rendered as empty rows.
+  // Roll forward from the first active year (or a configured start): the opening
+  // balance is the cumulative equity through the prior year-end, and only activity
+  // from the start year on is shown.
   const hasActivity = (y) => eq.memberNames.some((n) => eq.act[y] && eq.act[y][n] && (Math.abs(eq.act[y][n].contrib) >= 0.005 || Math.abs(eq.act[y][n].distrib) >= 0.005))
     || Math.abs((eq.niByYear[y] || 0) + ((eq.reAct[y] && eq.reAct[y].direct) || 0)) >= 0.005;
   const firstActive = eq.years.find(hasActivity) || eq.years[0];
@@ -384,6 +367,34 @@ function renderEqRF(wb, d) {
   const beginMember = (n) => hasPrior ? (eq.memberEnd[n][priorYear] || 0) : 0;
   const beginRE = hasPrior ? (eq.reEnd[priorYear] || 0) : 0;
   const shownYears = eq.years.filter((y) => y >= startYear);
+  // Member partitioning. A member's in-window activity (a shown-year contribution or
+  // distribution) MUST appear on an activity line, never be folded into the opening
+  // balance — the Issue-2 defect, where a distribution account whose member name did
+  // not match its capital account was treated as a prior buyout and its current-year
+  // movement buried in "Beginning Balance", leaving no Distributions line.
+  const inWindow = (n) => shownYears.some((y) => eq.act[y] && eq.act[y][n] && (Math.abs(eq.act[y][n].contrib) >= 0.005 || Math.abs(eq.act[y][n].distrib) >= 0.005));
+  const contribEnd = (n) => eq.years.reduce((s, y) => s + ((eq.act[y] && eq.act[y][n] && eq.act[y][n].contrib) || 0), 0);
+  // Candidates: members with a year-end balance OR any in-window activity (the latter
+  // so a member zeroed out by an in-window transfer still shows its movement).
+  const active = eq.memberNames.filter((n) => Math.abs(eq.memberEnd[n][lastY] || 0) >= 0.005 || inWindow(n));
+  const survivors = active.filter((n) => contribEnd(n) > 0.005);
+  // Non-survivors with in-window activity get their own column (distribution-only
+  // members, in-window transfers); non-survivors with none are prior buyouts folded
+  // into the opening balance.
+  const promoted = active.filter((n) => !survivors.includes(n) && inWindow(n));
+  // One economic owner (a single survivor) → one "Total Members' Equity" column that
+  // aggregates every member's activity, so a mismatched distribution account shows as
+  // a Distributions line in that column rather than as a separate member or an
+  // opening-balance fold.
+  const single = survivors.length === 1;
+  const members = single ? survivors
+    : (survivors.length ? survivors.concat(promoted)
+      : (active.length ? active : eq.memberNames.filter((n) => Math.abs(eq.memberEnd[n][lastY] || 0) >= 0.005)));
+  // Members not shown as their own column fold their pre-window balance into the
+  // opening; in the single-column case the aggregates below carry everyone's activity.
+  const foldedBeginning = r2(eq.memberNames.filter((n) => !members.includes(n)).reduce((s, n) => s + beginMember(n), 0));
+  const beginAll = r2(eq.memberNames.reduce((s, n) => s + beginMember(n), 0));
+  const sumAll = (y, key) => r2(eq.memberNames.reduce((s, n) => s + ((eq.act[y] && eq.act[y][n] && eq.act[y][n][key]) || 0), 0));
   const colStart = 5;
   const memCols = members.map((_, i) => colStart + i);
   const reCol = single ? null : colStart + members.length;
@@ -399,12 +410,12 @@ function renderEqRF(wb, d) {
   ws.getCell(row, 2).value = 'Beginning Balance 01/01/' + startYear; ws.getCell(row, 2).font = F({ bold: true });
   let begTot = 0, runSingle = 0;
   if (single) {
-    const v = r2(beginMember(members[0]) + beginRE + exitedEnding);
+    const v = r2(beginAll + beginRE);
     num(row, memCols[0], v); begTot = v; runSingle = v;
     fcell(ws, row, totCol, COL(memCols[0]) + row, begTot);
   } else {
     members.forEach((n, i) => { const v = beginMember(n); num(row, memCols[i], v); begTot += v; });
-    const reBeg = r2(beginRE + exitedEnding); num(row, reCol, reBeg); begTot += reBeg;
+    const reBeg = r2(beginRE + foldedBeginning); num(row, reCol, reBeg); begTot += reBeg;
     fcell(ws, row, totCol, 'SUM(' + COL(firstDataCol) + row + ':' + COL(lastDataCol) + row + ')', begTot);
   }
   if (eq.note) { const mk = ws.getCell(row, totCol + 1); mk.value = eq.note.marker; mk.font = F({ bold: true, vertAlign: 'superscript' }); }
@@ -412,7 +423,7 @@ function renderEqRF(wb, d) {
   let lastClosingTotRow = null;
   for (const y of shownYears) {
     let contribRow = 0, niRow = 0, niCol = 0, distribRow = 0;
-    const contribs = members.map((n) => (eq.act[y] && eq.act[y][n] && eq.act[y][n].contrib) || 0);
+    const contribs = single ? [sumAll(y, 'contrib')] : members.map((n) => (eq.act[y] && eq.act[y][n] && eq.act[y][n].contrib) || 0);
     if (contribs.some((v) => Math.abs(v) >= 0.005)) {
       ws.getCell(row, 3).value = 'Capital Contributed'; ws.getCell(row, 3).font = F();
       let tot = 0; members.forEach((n, i) => { num(row, memCols[i], contribs[i]); tot += contribs[i]; });
@@ -428,7 +439,7 @@ function renderEqRF(wb, d) {
       fcell(ws, row, totCol, COL(niCol) + row, ni);
       if (single) runSingle = r2(runSingle + ni); niRow = row; row++;
     }
-    const distribs = members.map((n) => (eq.act[y] && eq.act[y][n] && eq.act[y][n].distrib) || 0);
+    const distribs = single ? [sumAll(y, 'distrib')] : members.map((n) => (eq.act[y] && eq.act[y][n] && eq.act[y][n].distrib) || 0);
     if (distribs.some((v) => Math.abs(v) >= 0.005)) {
       ws.getCell(row, 3).value = 'Distribution'; ws.getCell(row, 3).font = F();
       let tot = 0; members.forEach((n, i) => { num(row, memCols[i], distribs[i]); tot += distribs[i]; });
@@ -436,13 +447,13 @@ function renderEqRF(wb, d) {
       fcell(ws, row, totCol, 'SUM(' + COL(memCols[0]) + row + ':' + COL(memCols[memCols.length - 1]) + row + ')', tot);
       distribRow = row; row++;
     }
-    ws.getCell(row, 2).value = 'Balance at Closing 12/31/' + y; ws.getCell(row, 2).font = F({ bold: true });
+    ws.getCell(row, 2).value = (y === lastY && d.p.mode === 'monthly') ? ('Balance at ' + d.p.clsDate) : ('Balance at Closing 12/31/' + y); ws.getCell(row, 2).font = F({ bold: true });
     // Each column's closing = its prior closing + this year's activity in that column
     // (members get contributions/distributions; the RE column — or the sole member
     // column when single — gets net income).
     const closeVal = {};
     if (single) { closeVal[memCols[0]] = runSingle; }
-    else { members.forEach((n, i) => { closeVal[memCols[i]] = eq.memberEnd[n][y]; }); closeVal[reCol] = r2(eq.reEnd[y] + exitedEnding); }
+    else { members.forEach((n, i) => { closeVal[memCols[i]] = eq.memberEnd[n][y]; }); closeVal[reCol] = r2(eq.reEnd[y] + foldedBeginning); }
     for (const col of dataCols) {
       const parts = [COL(col) + prevRow[col]];
       if (contribRow && memCols.includes(col)) parts.push(COL(col) + contribRow);
@@ -456,7 +467,7 @@ function renderEqRF(wb, d) {
     lastClosingTotRow = row;
     row += 2;
   }
-  const closing = single ? runSingle : r2(members.reduce((s, n) => s + eq.memberEnd[n][lastY], 0) + eq.reEnd[lastY] + exitedEnding);
+  const closing = single ? runSingle : r2(members.reduce((s, n) => s + eq.memberEnd[n][lastY], 0) + eq.reEnd[lastY] + foldedBeginning);
   num(row, totCol, eq.membersEquityTB); ws.getCell(row, totCol + 1).value = "Members' Equity (TB)"; ws.getCell(row, totCol + 1).font = F();
   const tbRowNo = row;
   if (lastClosingTotRow) fcell(ws, row + 1, totCol, COL(totCol) + lastClosingTotRow + '-' + COL(totCol) + tbRowNo, r2(closing - eq.membersEquityTB));

@@ -185,19 +185,20 @@ function buildData(ctx, eid, p) {
   // natural balance). An account appears if it has window activity or a nonzero
   // balance-sheet opening.
   const codes = new Set([...act.keys()]);
-  for (const [code, bal] of opening) { if (Math.abs(bal) >= 0.005 && isBS((meta.get(code) || {}).type)) codes.add(code); }
+  for (const [code, bal] of opening) { if (Math.abs(bal) >= 0.005) codes.add(code); } // incl. P&L accounts with a YTD opening so the GL ties to the TB
   const blocks = [];
   for (const code of [...codes].sort(sortByCode)) {
     const mt = meta.get(code) || { name: '', type: '' };
     const lines = [];
     let running = 0;
-    const op = opening.get(code) || 0;
-    if (isBS(mt.type) && Math.abs(op) >= 0.005) {
-      running = op;
+    const op = opening.get(code) || 0;                // natural (positive on the account's normal side)
+    const opDp = isDrNat(mt.type) ? op : -op;          // debit-positive opening (credit-natural accounts negative)
+    if (Math.abs(op) >= 0.005) {                        // opening line for ALL accounts incl. P&L (YTD), so the GL ties to the TB
+      running = opDp;
       lines.push({ date: p.openingAsOf, je: '', memo: 'Opening balance', debit: null, credit: null, balance: r2(running) });
     }
     for (const ln of (act.get(code) || [])) {
-      running = r2(running + (isDrNat(mt.type) ? (ln.debit - ln.credit) : (ln.credit - ln.debit)));
+      running = r2(running + (ln.debit - ln.credit));  // debit-positive running balance (matches the TB sign convention)
       lines.push({ date: ln.date, je: ln.je, memo: ln.memo, debit: ln.debit, credit: ln.credit, balance: r2(running) });
     }
     if (!lines.length) continue;
@@ -254,7 +255,7 @@ function buildData(ctx, eid, p) {
     } else if (mt.type === 'Asset' && /goodwill|intangible|deferred financ|debt issuance|financing cost|organizationa?l?\s*cost|loan fee|loan cost|loan origination|acquisition fee|development fee|rate\s*cap|commitment fee/i.test(n)) {
       amCost.push({ code: b.code, name: b.name, beginning: r2(beginning), additions: r2(ending - beginning), ending: r2(ending) });
     } else if (mt.type === 'Expense' && /amortization/i.test(n)) {
-      amExp.push({ code: b.code, name: b.name, amount: r2(ending) });
+      amExp.push({ code: b.code, name: b.name, amount: r2(ending - beginning) }); // period expense (YTD end − YTD open), not the YTD balance
     }
   }
   const amortization = (amAccum.length || amExp.length) ? { cost: amCost, accum: amAccum, expense: amExp } : null;
@@ -331,14 +332,18 @@ function buildTB(wb, d) {
   // Net Income / Net Loss over the P&L rows.
   const niVal = r2(tb.filter((t) => t.type === 'Revenue' || t.type === 'Expense').reduce((s, t) => s + t.closing, 0));
   const niRow = totRow + 2;
-  const lab = ws.getCell(niRow, 5); lab.value = niVal >= 0 ? 'Net Income' : 'Net Loss'; lab.font = F(); lab.fill = fillOf(YELLOW);
+  // closing is debit-positive, so the P&L rows sum NEGATIVE for net income (credits
+  // exceed debits) and positive for a net loss. Label by that, and show the amount as
+  // a positive number — the label carries income vs. loss.
+  const lab = ws.getCell(niRow, 5); lab.value = niVal <= 0 ? 'Net Income' : 'Net Loss'; lab.font = F(); lab.fill = fillOf(YELLOW);
   const niF = ws.getCell(niRow, 6);
   let niFormula = '0';
   if (plRows.length) {
     const contiguous = plRows[plRows.length - 1] - plRows[0] === plRows.length - 1;
-    niFormula = contiguous ? ('SUM(F' + plRows[0] + ':F' + plRows[plRows.length - 1] + ')') : plRows.map((r) => 'F' + r).join('+');
+    const inner = contiguous ? ('SUM(F' + plRows[0] + ':F' + plRows[plRows.length - 1] + ')') : plRows.map((r) => 'F' + r).join('+');
+    niFormula = 'ABS(' + inner + ')';
   }
-  niF.value = plRows.length ? { formula: niFormula, result: niVal } : 0; niF.font = F(); niF.numFmt = ACCT; niF.fill = fillOf(YELLOW);
+  niF.value = plRows.length ? { formula: niFormula, result: Math.abs(niVal) } : 0; niF.font = F(); niF.numFmt = ACCT; niF.fill = fillOf(YELLOW);
   // Column widths (match the delivered packages).
   const W = [18.2, 41.0, 7.9, 12.9, 12.9, 24.0, 20.0];
   W.forEach((w, i) => { ws.getColumn(i + 1).width = w; });
@@ -350,7 +355,8 @@ function writeBlock(ws, startRow, block) {
   const h = ws.getCell(row, 1); h.value = block.code + ' - ' + block.name; h.font = F({ bold: true }); row++;
   ['Date', 'JE', 'Memo', 'Debit', 'Credit', 'Balance'].forEach((t, i) => { const c = ws.getCell(row, i + 1); c.value = t; c.font = F({ bold: true }); });
   row++;
-  const dr = isDrNat(block.type); // running balance: debit-natural adds D-E, credit-natural adds E-D
+  // Debit-positive running balance throughout (matches the TB sign convention), so a
+  // credit-balance account carries a negative balance on the GL tab too — one convention.
   let prevBalRow = 0;
   for (const ln of block.lines) {
     ws.getCell(row, 1).value = ln.date; ws.getCell(row, 1).font = F();
@@ -364,9 +370,9 @@ function writeBlock(ws, startRow, block) {
       b.value = r2(ln.balance);
     } else if (!prevBalRow) {
       // First activity line with no prior balance (e.g. a P&L block has no opening).
-      b.value = { formula: dr ? ('D' + row + '-E' + row) : ('E' + row + '-D' + row), result: r2(ln.balance) };
+      b.value = { formula: ('D' + row + '-E' + row), result: r2(ln.balance) };
     } else {
-      b.value = { formula: dr ? ('F' + prevBalRow + '+D' + row + '-E' + row) : ('F' + prevBalRow + '+E' + row + '-D' + row), result: r2(ln.balance) };
+      b.value = { formula: ('F' + prevBalRow + '+D' + row + '-E' + row), result: r2(ln.balance) };
     }
     prevBalRow = row;
     row++;
