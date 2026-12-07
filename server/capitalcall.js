@@ -382,6 +382,12 @@ async function buildNoticePdf(logoBuf, cfg, vars) {
   // Subject (bold)
   para(subst(cfg.heading, vars), bold, size, lh);
   blank();
+  // Salutation — the informal "Addressed as" name in the body (falls back to the
+  // legal name). The addressee block above keeps the full legal entity name.
+  if (cfg.greeting) {
+    para(subst(cfg.greeting, Object.assign({}, vars, { investor: vars.greeting_name || vars.investor })));
+    blank();
+  }
   // Intro — honor paragraph breaks: a blank line (\n\n) starts a new paragraph,
   // so the {purpose} use-of-funds wording renders as its own paragraph.
   subst(cfg.intro, vars).split(/\n[ \t]*\n/).forEach((p, idx, arr) => {
@@ -640,7 +646,7 @@ function noticeEmailHtml(cfg, vars, signer, isTest) {
   // Email body opens at the greeting — the letterhead block (delivery line, date,
   // addressee and subject heading) stays on the attached PDF, not in the email.
   return '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#111;line-height:1.5;max-width:640px;">'
-    + (cfg.greeting ? '<p>' + S(cfg.greeting) + '</p>' : '')
+    + (cfg.greeting ? '<p>' + esc(subst(cfg.greeting, Object.assign({}, vars, { investor: vars.greeting_name || vars.investor }))) + '</p>' : '')
     + introParas
     + '<p>' + amountLine + '</p>'
     + subst(cfg.contact || '', vars).split(/\n[ \t]*\n/).filter((p) => p.trim()).map((p) => '<p>' + esc(p.trim()) + '</p>').join('')
@@ -842,9 +848,11 @@ function registerCapitalCallRoutes(app, ctx) {
       || 'The funds from this contribution will be used to make investments and pay partnership expenses.';
     return {
       fund: data.fund_name || '',
-      // Addressee / greeting name: the personalized contact name when set,
-      // otherwise the legal entity name.
-      investor: (line.contact_name && String(line.contact_name).trim()) ? String(line.contact_name).trim() : line.investor,
+      // Addressee block uses the full legal entity name. The informal "Addressed
+      // as" name (when set) is used only for the body salutation ("Dear ___,"),
+      // via greeting_name — it falls back to the legal name when none is set.
+      investor: line.investor,
+      greeting_name: (line.contact_name && String(line.contact_name).trim()) ? String(line.contact_name).trim() : line.investor,
       amount: fmtMoney(line.this_call),
       call_date: data.call.call_date,
       due_date: formatLongDate(data.call.due_date),
