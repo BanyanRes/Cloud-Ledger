@@ -5273,6 +5273,13 @@ function AccountDrillDownModal({entityId,entityName,acct,from:fromProp,to:toProp
   const[allEntries,setAllEntries]=useState([]);
   const[allAccounts,setAllAccounts]=useState([]);
   const[viewEntry,setViewEntry]=useState(null);
+  // Horizontal scroll is driven from a scrollbar strip ABOVE the table (so it's
+  // reachable without scrolling to the bottom of a long ledger). The body pane
+  // hides its own X scrollbar and is scrolled programmatically in sync.
+  const bodyScrollRef=useRef(null);const topScrollRef=useRef(null);
+  const[hScrollW,setHScrollW]=useState(0);
+  const syncFromBody=()=>{if(topScrollRef.current&&bodyScrollRef.current)topScrollRef.current.scrollLeft=bodyScrollRef.current.scrollLeft;};
+  const syncFromTop=()=>{if(topScrollRef.current&&bodyScrollRef.current)bodyScrollRef.current.scrollLeft=topScrollRef.current.scrollLeft;};
   // Beginning balance is the account balance as of the day before 'from', fetched
   // directly so the window can be any custom range (not just trailing-12mo).
   const prevDay=(d)=>{const x=new Date(d+'T00:00:00');x.setDate(x.getDate()-1);return _ymd(x);};
@@ -5302,6 +5309,9 @@ function AccountDrillDownModal({entityId,entityName,acct,from:fromProp,to:toProp
       }catch(e){setErr(e.message);}finally{setLoading(false);}
     })();
   },[entityId,acct.code,acct.type,from,to,reloadKey]);
+  // Keep the top scrollbar's spacer the same width as the rendered table so
+  // its scroll range matches the body exactly; re-measure on data/resize.
+  useEffect(()=>{const measure=()=>{if(bodyScrollRef.current)setHScrollW(bodyScrollRef.current.scrollWidth);};measure();window.addEventListener('resize',measure);return()=>window.removeEventListener('resize',measure);},[lines,loading,from,to]);
   const openJE=jeId=>{const e=allEntries.find(x=>x.id===jeId);if(e)setViewEntry(e);};
   const isDr=acct.type==='Asset'||acct.type==='Expense';
   let running=begBal;
@@ -5331,7 +5341,7 @@ function AccountDrillDownModal({entityId,entityName,acct,from:fromProp,to:toProp
     STY.doubleUnderlineRows.push(tr);
     sumCols(F,tr,[cDr,cCr],first,last);F.push({r:tr,c:cBal,f:LBal+(begRow+1)+'+'+(isDr?(LDr+(tr+1)+'-'+LCr+(tr+1)):(LCr+(tr+1)+'-'+LDr+(tr+1)))});
     exportToExcel(d,'GL_'+acct.code+'_'+to+'.xlsx',{formulas:F,style:STY});};
-  return(<div style={S.modal}><div className="cl-modal-box" style={{...S.modalBox,width:'min(1100px,96vw)',maxWidth:'98vw',height:'88vh',maxHeight:'96vh',minWidth:'min(680px,96vw)',minHeight:420,resize:'both',overflow:'hidden',display:'flex',flexDirection:'column'}} onClick={e=>e.stopPropagation()}>
+  return(<div style={S.modal}><div className="cl-modal-box" style={{...S.modalBox,width:'min(1680px,98vw)',maxWidth:'98vw',height:'90vh',maxHeight:'96vh',minWidth:'min(680px,96vw)',minHeight:420,resize:'both',overflow:'hidden',display:'flex',flexDirection:'column',padding:20}} onClick={e=>e.stopPropagation()}>
     <button style={S.modalClose} onClick={onClose}>&times;</button>
     <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:14,gap:16}}>
       <div><div style={{fontSize:18,fontWeight:700,color:T.textBright}}>{acct.code} &mdash; {acct.name}</div>
@@ -5342,11 +5352,12 @@ function AccountDrillDownModal({entityId,entityName,acct,from:fromProp,to:toProp
     </div>
     {loading?<div style={{textAlign:'center',padding:40,color:T.textMuted}}>Loading...</div>:
      err?<div style={S.err}>{err}</div>:
-     <div style={{flex:1,overflowY:'auto',border:'1px solid '+T.border,borderRadius:T.radiusSm}}>
-       <table className="cl-colresize" style={S.table}>
+     <><div ref={topScrollRef} onScroll={syncFromTop} style={{overflowX:'auto',overflowY:'hidden',border:'1px solid '+T.border,borderBottom:'none',borderTopLeftRadius:T.radiusSm,borderTopRightRadius:T.radiusSm,background:T.bgElevated}}><div style={{width:hScrollW||1,height:1}}/></div>
+     <div ref={bodyScrollRef} onScroll={syncFromBody} style={{flex:1,overflowX:'hidden',overflowY:'auto',border:'1px solid '+T.border,borderTop:'none',borderBottomLeftRadius:T.radiusSm,borderBottomRightRadius:T.radiusSm}}>
+       <table className="cl-colresize" style={{...S.table,tableLayout:'fixed',minWidth:1490}}>
          <thead style={{position:'sticky',top:0,background:T.bgCard,zIndex:1}}><tr>
-           <th style={S.th}>Date</th><th style={S.th}>JE</th><th style={S.th}>Doc #</th><th style={S.th}>Project</th><th style={S.th}>Memo</th><th style={S.th}>Offset Account</th><th style={S.th}>Vendor/Payee</th>
-           <th style={S.thR}>Debit</th><th style={S.thR}>Credit</th><th style={S.thR}>Balance</th></tr></thead>
+           <th style={{...S.th,width:95}}>Date</th><th style={{...S.th,width:85}}>JE</th><th style={{...S.th,width:90}}>Doc #</th><th style={{...S.th,width:150}}>Project</th><th style={{...S.th,width:300}}>Memo</th><th style={{...S.th,width:240}}>Offset Account</th><th style={{...S.th,width:160}}>Vendor/Payee</th>
+           <th style={{...S.thR,width:120}}>Debit</th><th style={{...S.thR,width:120}}>Credit</th><th style={{...S.thR,width:130}}>Balance</th></tr></thead>
          <tbody>
            <tr style={{background:T.bgElevated}}>
              <td style={{...S.td,color:T.textMuted,fontStyle:'italic'}} colSpan={7}>Beginning balance as of {from}</td>
@@ -5361,10 +5372,10 @@ function AccountDrillDownModal({entityId,entityName,acct,from:fromProp,to:toProp
                  <td style={{...S.td,color:T.textMuted,whiteSpace:'nowrap'}}>{l.date}</td>
                  <td style={S.td} title={tip}><button style={{background:'none',border:0,padding:0,color:T.accent,fontWeight:600,cursor:'pointer',fontSize:'inherit',fontFamily:'inherit'}} onClick={()=>openJE(l.jeId)}>JE-{String(l.entry_num).padStart(4,'0')}</button></td>
                  <td style={{...S.td,whiteSpace:'nowrap'}}>{l.doc_number||''}</td>
-                 <td style={S.td}>{l.project_name||''}</td>
-                 <td style={S.td}>{l.description||l.memo}</td>
-                 <td style={S.td}>{l.offset}</td>
-                 <td style={S.td}>{l.vendor}</td>
+                 <td style={S.td} title={l.project_name||''}>{l.project_name||''}</td>
+                 <td style={S.td} title={l.description||l.memo||''}>{l.description||l.memo}</td>
+                 <td style={S.td} title={l.offset||''}>{l.offset}</td>
+                 <td style={S.td} title={l.vendor||''}>{l.vendor}</td>
                  <td style={S.tdR}>{l.debit>0?fmt(l.debit):''}</td>
                  <td style={S.tdR}>{l.credit>0?fmt(l.credit):''}</td>
                  <td style={{...S.tdR,fontWeight:600,color:T.textBright}}>{fmt(running)}</td></tr>;})}
@@ -5373,7 +5384,7 @@ function AccountDrillDownModal({entityId,entityName,acct,from:fromProp,to:toProp
              <td style={{...S.tdBold,textAlign:'right'}}>${fmt(totalDr)}</td>
              <td style={{...S.tdBold,textAlign:'right'}}>${fmt(totalCr)}</td>
              <td style={{...S.tdBold,textAlign:'right',color:T.textBright}}>${fmt(running)}</td></tr>
-         </tbody></table></div>}
+         </tbody></table></div></>}
     {viewEntry&&<EditJEModal entityId={entityId} entry={viewEntry} accounts={allAccounts} onClose={()=>setViewEntry(null)} onSaved={()=>{setViewEntry(null);setReloadKey(k=>k+1);onChanged&&onChanged();}}/>}
   </div></div>);
 }
