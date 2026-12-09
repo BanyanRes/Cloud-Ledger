@@ -76,6 +76,19 @@ function ensureSchema(db) {
       test_recipients TEXT,
       updated_at TEXT
     );
+    CREATE TABLE IF NOT EXISTS capcall_scheduled_sends (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_id INTEGER NOT NULL,
+      call_id INTEGER NOT NULL,
+      class_ids TEXT,
+      cc_all TEXT,
+      send_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      result TEXT,
+      created_at TEXT,
+      created_by_name TEXT,
+      ran_at TEXT
+    );
   `);
   // Per-line email send status (added if the columns don't exist yet).
   for (const col of ['email_status TEXT', 'email_to TEXT', 'email_cc TEXT', 'email_sent_at TEXT', 'email_error TEXT']) {
@@ -666,6 +679,60 @@ function registerCapitalCallRoutes(app, ctx) {
 
   const getEntity = (eid) => db.prepare('SELECT id, name, code FROM entities WHERE id = ?').get(eid);
 
+  // Shared real-send used by the /send route and the scheduled-send worker.
+  async function performRealSend(eid, id, opts) {
+    opts = opts || {};
+    const data = loadCall(eid, id);
+    if (!data) return { error: 'Capital call not found' };
+    if (!data.lines.length) return { error: 'This call has no investor lines.' };
+    const settings = getSettings(eid);
+    const fromMailbox = (opts.from_mailbox || settings.from_mailbox || DEFAULT_FROM_MAILBOX).trim();
+    if (!graphConfiguredForMailbox(fromMailbox)) {
+      const creds = graphCredsForMailbox(fromMailbox);
+      return { error: creds.label + ' email is not configured.' };
+    }
+    const signer = settings.from_name || data.fund_name || 'County Line Rail Fund';
+    const logoBuf = fs.readFileSync(resolveLogo(templatesDir));
+    const sigImgs = [];
+    for (const [cid, fn] of [['siglogo', 'sig-logo.png'], ['siglinkedin', 'sig-linkedin.png'], ['sigbanner', 'sig-banner.png']]) {
+      try { sigImgs.push({ filename: fn, buffer: fs.readFileSync(path.join(__dirname, 'assets', fn)), contentType: 'image/png', contentId: cid }); } catch (e) {}
+    }
+    const dueLong = formatLongDate(data.call.due_date);
+    const subject = (data.fund_name || 'Fund') + ' — Capital Call Notice' + (data.call.due_date ? ' (due ' + dueLong + ')' : '');
+    const ccAll = (Array.isArray(opts.cc_all) ? opts.cc_all : (opts.cc_all ? [opts.cc_all] : [])).map((x) => String(x).trim()).filter(Boolean);
+    const only = Array.isArray(opts.class_ids) && opts.class_ids.length ? new Set(opts.class_ids.map(Number)) : null;
+    const contacts = {};
+    for (const c of db.prepare('SELECT class_id, email, cc_email FROM capcall_investor_contacts WHERE entity_id = ?').all(eid)) contacts[c.class_id] = c;
+    const now = new Date().toISOString();
+    const updLine = db.prepare('UPDATE capital_call_lines SET email_status=?, email_to=?, email_cc=?, email_sent_at=?, email_error=? WHERE id=?');
+    const results = [];
+    for (const line of data.lines) {
+      if (only && !only.has(Number(line.class_id))) continue;
+      const c = contacts[line.class_id] || {};
+      if (!c.email) {
+        updLine.run('skipped', null, null, null, 'No email on file', line.id);
+        results.push({ class_id: line.class_id, investor: line.investor, status: 'skipped', error: 'No email on file' });
+        continue;
+      }
+      const vars = noticeVars(data, line);
+      const pdf = await buildNoticePdf(logoBuf, data.notice_config, vars);
+      const out = await graphSendMail(fromMailbox, {
+        to: c.email, cc: [c.cc_email, ...ccAll].filter(Boolean).join(', ') || null,
+        subject,
+        html: noticeEmailHtml(data.notice_config, vars, signer, false),
+        attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + line.investor) + '.pdf', buffer: pdf }].concat(sigImgs),
+      });
+      const status = out.ok ? 'sent' : 'failed';
+      updLine.run(status, c.email, [c.cc_email, ...ccAll].filter(Boolean).join(', ') || null, out.ok ? now : null, out.ok ? null : out.reason, line.id);
+      results.push({ class_id: line.class_id, investor: line.investor, email: c.email, status, error: out.ok ? null : out.reason });
+    }
+    const sent = results.filter((r) => r.status === 'sent').length;
+    const failed = results.filter((r) => r.status === 'failed').length;
+    const skipped = results.filter((r) => r.status === 'skipped').length;
+    if (sent > 0) db.prepare('UPDATE capital_calls SET status=?, updated_at=? WHERE id=?').run('sent', now, id);
+    return { from: fromMailbox, sent, failed, skipped, results };
+  }
+
   // Live calculation preview (no persistence). Drives the on-screen calc table.
   app.post('/api/entities/:eid/capital-calls/preview', auth, entAccess, roles, (req, res) => {
     const eid = req.params.eid;
@@ -1010,41 +1077,54 @@ function registerCapitalCallRoutes(app, ctx) {
 
       // Real send — requires explicit confirmation from the user.
       if (!b.confirm) return res.status(400).json({ error: 'Confirmation required to send notices to investors.' });
-      // Optional extra CC applied to every notice (e.g. the sender copies themselves).
-      const ccAll = (Array.isArray(b.cc_all) ? b.cc_all : (b.cc_all ? [b.cc_all] : [])).map((x) => String(x).trim()).filter(Boolean);
-      const only = Array.isArray(b.class_ids) && b.class_ids.length ? new Set(b.class_ids.map(Number)) : null;
-      const contacts = {};
-      for (const c of db.prepare('SELECT class_id, email, cc_email FROM capcall_investor_contacts WHERE entity_id = ?').all(eid)) contacts[c.class_id] = c;
-      const now = new Date().toISOString();
-      const updLine = db.prepare('UPDATE capital_call_lines SET email_status=?, email_to=?, email_cc=?, email_sent_at=?, email_error=? WHERE id=?');
-      const results = [];
-      for (const line of data.lines) {
-        if (only && !only.has(Number(line.class_id))) continue;
-        const c = contacts[line.class_id] || {};
-        if (!c.email) {
-          updLine.run('skipped', null, null, null, 'No email on file', line.id);
-          results.push({ class_id: line.class_id, investor: line.investor, status: 'skipped', error: 'No email on file' });
-          continue;
-        }
-        const vars = noticeVars(data, line);
-        const pdf = await buildNoticePdf(logoBuf, data.notice_config, vars);
-        const out = await graphSendMail(fromMailbox, {
-          to: c.email, cc: [c.cc_email, ...ccAll].filter(Boolean).join(', ') || null,
-          subject: subjectFor(false),
-          html: noticeEmailHtml(data.notice_config, vars, signer, false),
-          attachments: [{ filename: safeName((data.fund_name || 'Fund') + ' - Capital Call - ' + line.investor) + '.pdf', buffer: pdf }].concat(sigImgs),
-        });
-        const status = out.ok ? 'sent' : 'failed';
-        updLine.run(status, c.email, [c.cc_email, ...ccAll].filter(Boolean).join(', ') || null, out.ok ? now : null, out.ok ? null : out.reason, line.id);
-        results.push({ class_id: line.class_id, investor: line.investor, email: c.email, status, error: out.ok ? null : out.reason });
-      }
-      const sent = results.filter((r) => r.status === 'sent').length;
-      const failed = results.filter((r) => r.status === 'failed').length;
-      const skipped = results.filter((r) => r.status === 'skipped').length;
-      if (sent > 0) db.prepare('UPDATE capital_calls SET status=?, updated_at=? WHERE id=?').run('sent', now, id);
-      res.json({ from: fromMailbox, sent, failed, skipped, results });
+      const outReal = await performRealSend(eid, id, { class_ids: b.class_ids, cc_all: b.cc_all, from_mailbox: b.from_mailbox });
+      if (outReal && outReal.error) return res.status(400).json({ error: outReal.error });
+      res.json(outReal);
     } catch (e) { res.status(500).json({ error: e.message || 'Send failed' }); }
   });
+
+  // ── Scheduled sends: queue a confirmed send to fire later, server-side. ──
+  app.post('/api/entities/:eid/capital-calls/:id/schedule-send', auth, entAccess, roles, (req, res) => {
+    const eid = parseInt(req.params.eid), id = parseInt(req.params.id);
+    const call = db.prepare('SELECT id FROM capital_calls WHERE id=? AND entity_id=?').get(id, eid);
+    if (!call) return res.status(404).json({ error: 'Capital call not found' });
+    const b = req.body || {};
+    if (!b.send_at) return res.status(400).json({ error: 'send_at (ISO datetime) is required.' });
+    const when = new Date(b.send_at);
+    if (isNaN(when.getTime())) return res.status(400).json({ error: 'send_at is not a valid date.' });
+    const now = new Date().toISOString();
+    const info = db.prepare(`INSERT INTO capcall_scheduled_sends (entity_id, call_id, class_ids, cc_all, send_at, status, created_at, created_by_name) VALUES (?,?,?,?,?,'pending',?,?)`)
+      .run(eid, id, JSON.stringify(Array.isArray(b.class_ids) ? b.class_ids : null), JSON.stringify(Array.isArray(b.cc_all) ? b.cc_all : (b.cc_all ? [b.cc_all] : [])), when.toISOString(), now, (req.user && req.user.name) || null);
+    res.json({ id: info.lastInsertRowid, send_at: when.toISOString(), status: 'pending' });
+  });
+  app.get('/api/entities/:eid/capital-calls-scheduled-sends', auth, entAccess, roles, (req, res) => {
+    const rows = db.prepare('SELECT * FROM capcall_scheduled_sends WHERE entity_id=? ORDER BY send_at DESC').all(parseInt(req.params.eid));
+    res.json({ scheduled: rows });
+  });
+  app.delete('/api/entities/:eid/capital-calls-scheduled-sends/:sid', auth, entAccess, roles, (req, res) => {
+    const r = db.prepare("UPDATE capcall_scheduled_sends SET status='canceled' WHERE id=? AND entity_id=? AND status='pending'").run(parseInt(req.params.sid), parseInt(req.params.eid));
+    res.json({ success: true, canceled: r.changes });
+  });
+  if (!global.__capcallScheduler) {
+    global.__capcallScheduler = setInterval(async () => {
+      try {
+        const due = db.prepare("SELECT * FROM capcall_scheduled_sends WHERE status='pending' AND send_at <= ? ORDER BY send_at").all(new Date().toISOString());
+        for (const row of due) {
+          const claimed = db.prepare("UPDATE capcall_scheduled_sends SET status='sending' WHERE id=? AND status='pending'").run(row.id);
+          if (!claimed.changes) continue;
+          let classIds = null, ccAll = [];
+          try { classIds = JSON.parse(row.class_ids || 'null'); } catch (e) {}
+          try { ccAll = JSON.parse(row.cc_all || '[]'); } catch (e) {}
+          let out;
+          try { out = await performRealSend(row.entity_id, row.call_id, { class_ids: classIds, cc_all: ccAll }); }
+          catch (e) { out = { error: e.message || 'send threw' }; }
+          db.prepare("UPDATE capcall_scheduled_sends SET status=?, result=?, ran_at=? WHERE id=?")
+            .run(out && out.error ? 'error' : 'done', JSON.stringify(out || {}).slice(0, 4000), new Date().toISOString(), row.id);
+        }
+      } catch (e) {}
+    }, 60000);
+    if (global.__capcallScheduler.unref) global.__capcallScheduler.unref();
+  }
 }
 
 module.exports = { registerCapitalCallRoutes, computeCalc, allocate, buildNoticePdf, buildCalcWorkbook, defaultNoticeConfig };
