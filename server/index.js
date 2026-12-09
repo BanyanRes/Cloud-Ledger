@@ -4703,8 +4703,8 @@ function parseUBS(pages, flatText) {
 // ═══ Bank Transaction Upload & Coding ═══
 
 // Find the best active coding note for a parsed statement row. Matching keys:
-// signed amount within tolerance and date inside [date_from,date_to] (open ends
-// allowed). A note's desc_keyword is NO LONGER a hard filter: a human label in
+// signed amount within tolerance and date inside [date_from,date_to], widened by
+// WIRE_NOTE_DATE_SLACK_DAYS calendar days on each side (open ends allowed). A note's desc_keyword is NO LONGER a hard filter: a human label in
 // that field (e.g. "Due from Odyssey") must not stop a note whose amount+date
 // already identify the wire — the bank text is often just "Internet Transfer".
 // desc_keyword is used only to RANK: among notes matching the same amount+date,
@@ -4712,6 +4712,15 @@ function parseUBS(pages, flatText) {
 // disambiguation of two same-amount wires), then tightest amount tolerance, then
 // smallest date window, then oldest note. one_shot notes already at
 // matched_count>0 are skipped.
+// Wires often post a few days off the date entered on the note (process date vs.
+// bank posting date), so the stored date window is widened by this many calendar
+// days on each side when matching. Amount (+ tolerance) stays the real identifier.
+const WIRE_NOTE_DATE_SLACK_DAYS = 5;
+function shiftISODate(d, days) {
+  const t = new Date(String(d) + 'T00:00:00Z');
+  t.setUTCDate(t.getUTCDate() + days);
+  return t.toISOString().slice(0, 10);
+}
 function findCodingNote(entityId, bankAccount, row) {
   const notes = db.prepare(
     `SELECT * FROM bank_coding_notes
@@ -4724,8 +4733,8 @@ function findCodingNote(entityId, bankAccount, row) {
   const candidates = notes.filter(n => {
     const tol = Number(n.amount_tolerance) || 0;
     if (Math.abs(Number(row.amount) - Number(n.match_amount)) > tol + 1e-6) return false;
-    if (n.date_from && row.date < n.date_from) return false;
-    if (n.date_to && row.date > n.date_to) return false;
+    if (n.date_from && row.date < shiftISODate(n.date_from, -WIRE_NOTE_DATE_SLACK_DAYS)) return false;
+    if (n.date_to && row.date > shiftISODate(n.date_to, WIRE_NOTE_DATE_SLACK_DAYS)) return false;
     return true;   // desc_keyword no longer rejects a note — see kwHit ranking below
   });
   if (!candidates.length) return null;

@@ -4349,13 +4349,13 @@ function GeneralLedger({entityId,entityName,dimsEnabled,from,setFrom,to,setTo,fi
 // arrives 'coded' for review. The note is kept for reference after it fires.
 function WireNotesModal({entityId,selAcct,bankAccts,accounts,setAccounts,setBankAccts,locations=[],classes=[],dimProjects=[],dimsEnabled=true,canEdit=true,onClose}){
   const[notes,setNotes]=useState([]);const[err,setErr]=useState('');const[msg,setMsg]=useState('');const[showAddAcct,setShowAddAcct]=useState(false);
-  const blank={bank_account_code:selAcct||'',note:'',match_amount:'',amount_tolerance:'0',match_date:'',match_date_to:'',desc_keyword:'',account_code:'',memo:'',dim:'',one_shot:true};
+  const blank={bank_account_code:selAcct||'',note:'',match_amount:'',amount_tolerance:'0',match_date:'',desc_keyword:'',account_code:'',memo:'',dim:'',one_shot:true};
   const[form,setForm]=useState(blank);const[editId,setEditId]=useState(null);
   // Refs to the native date/amount inputs. Some browsers (and autofill/date
   // pickers) can set the field's displayed value without firing React's
   // onChange, leaving form.match_date empty at submit. On save we read the live
   // input value as the source of truth so a visible date is never rejected.
-  const dateRef=useRef(null);const dateToRef=useRef(null);const amountRef=useRef(null);
+  const dateRef=useRef(null);const amountRef=useRef(null);
   // The edit form sits above the saved-notes table. Clicking Edit on a row far
   // down the list used to look like nothing happened, so we scroll the form
   // back into view and flash it.
@@ -4374,7 +4374,7 @@ function WireNotesModal({entityId,selAcct,bankAccts,accounts,setAccounts,setBank
   const dimOpts=[...projOpts,...locOpts,...clsOpts];const showDims=dimsEnabled&&dimOpts.length>0;
   const dimFromNote=n=>n.project_id?'project:'+n.project_id:n.location_id?'location:'+n.location_id:n.class_id?'class:'+n.class_id:'';
   const dimLabel=n=>{const v=dimFromNote(n);const o=dimOpts.find(x=>x.v===v);return o?o.label:'';};
-  const startEdit=n=>{setEditId(n.id);setStagedFiles([]);setErr('');setMsg('');setForm({bank_account_code:n.bank_account_code||'',note:n.note||'',match_amount:String(n.match_amount),amount_tolerance:String(n.amount_tolerance||0),match_date:n.date_from||n.date_to||'',match_date_to:(n.date_from&&n.date_to&&n.date_to!==n.date_from)?n.date_to:'',desc_keyword:n.desc_keyword||'',account_code:n.account_code||'',memo:n.memo||'',dim:dimFromNote(n),one_shot:!!n.one_shot});
+  const startEdit=n=>{setEditId(n.id);setStagedFiles([]);setErr('');setMsg('');setForm({bank_account_code:n.bank_account_code||'',note:n.note||'',match_amount:String(n.match_amount),amount_tolerance:String(n.amount_tolerance||0),match_date:n.date_from||n.date_to||'',desc_keyword:n.desc_keyword||'',account_code:n.account_code||'',memo:n.memo||'',dim:dimFromNote(n),one_shot:!!n.one_shot});
     // Bring the form back into view — it lives above the saved-notes table.
     setFlash(true);
     setTimeout(()=>{const el=formRef.current;if(!el)return;
@@ -4396,13 +4396,11 @@ function WireNotesModal({entityId,selAcct,bankAccts,accounts,setAccounts,setBank
     // Read live input values as source of truth (guards against a displayed
     // date/amount that never fired onChange, e.g. via autofill or the picker).
     const matchDate=(dateRef.current&&dateRef.current.value)||form.match_date||'';
-    const matchDateTo=(dateToRef.current&&dateToRef.current.value)||form.match_date_to||'';
     const matchAmountRaw=(amountRef.current&&amountRef.current.value)||form.match_amount||'';
-    // Date window: date_from is the start; date_to defaults to date_from (single day) when no end date is given.
-    const body={bank_account_code:form.bank_account_code||null,note:form.note||null,match_amount:Number(matchAmountRaw),amount_tolerance:Number(form.amount_tolerance)||0,date_from:matchDate||null,date_to:(matchDateTo||matchDate)||null,desc_keyword:form.desc_keyword||null,account_code:form.account_code||null,memo:form.memo||null,project_id:dk==='project'?di:null,class_id:dk==='class'?Number(di):null,location_id:dk==='location'?Number(di):null,one_shot:!!form.one_shot};
+    // Precise date is stored as a single-day window (date_from == date_to).
+    const body={bank_account_code:form.bank_account_code||null,note:form.note||null,match_amount:Number(matchAmountRaw),amount_tolerance:Number(form.amount_tolerance)||0,date_from:matchDate||null,date_to:matchDate||null,desc_keyword:form.desc_keyword||null,account_code:form.account_code||null,memo:form.memo||null,project_id:dk==='project'?di:null,class_id:dk==='class'?Number(di):null,location_id:dk==='location'?Number(di):null,one_shot:!!form.one_shot};
     if(!isFinite(body.match_amount)||body.match_amount===0){setErr('Enter a signed wire amount (negative for money out).');return;}
     if(!body.date_from){setErr('Enter the transaction date.');return;}
-    if(body.date_to&&body.date_to<body.date_from){setErr('End date cannot be before the start date.');return;}
     if(!body.account_code){setErr('Choose the GL account to code the wire to.');return;}
     try{
       if(editId){await api.updateBankCodingNote(entityId,editId,body);}
@@ -4416,7 +4414,7 @@ function WireNotesModal({entityId,selAcct,bankAccts,accounts,setAccounts,setBank
   const statusText=n=>n.matched_count>0?('Matched '+n.matched_count+'×'):(n.active?'Waiting':'Inactive');
   const exportNotes=()=>{
     const header=['Bank Account','Date','Wire Amount','Tolerance (±$)','Keyword','Codes To','Dimension','Memo','Note','Attachments','Status','Type','Last Matched'];
-    const rows=notes.map(n=>[bankName(n.bank_account_code),(n.date_from&&n.date_to&&n.date_to!==n.date_from)?(n.date_from+' – '+n.date_to):(n.date_from||n.date_to||''),Number(n.match_amount),Number(n.amount_tolerance)||0,n.desc_keyword||'',n.account_code?acctName(n.account_code):'',dimLabel(n)||'',n.memo||'',n.note||'',(n.attachments&&n.attachments.length)||0,statusText(n),n.one_shot?'One-time':'Recurring',n.last_matched_at||'']);
+    const rows=notes.map(n=>[bankName(n.bank_account_code),n.date_from||n.date_to||'',Number(n.match_amount),Number(n.amount_tolerance)||0,n.desc_keyword||'',n.account_code?acctName(n.account_code):'',dimLabel(n)||'',n.memo||'',n.note||'',(n.attachments&&n.attachments.length)||0,statusText(n),n.one_shot?'One-time':'Recurring',n.last_matched_at||'']);
     exportToExcel([header,...rows],'Wire_Notes.xlsx',{plainCols:[1,9,12]});};
 
   return(<div style={S.modal} onClick={onClose}><div className="cl-modal-box" style={{...S.modalBox,maxWidth:920}} onClick={e=>e.stopPropagation()}>
@@ -4428,8 +4426,7 @@ function WireNotesModal({entityId,selAcct,bankAccts,accounts,setAccounts,setBank
       <div style={{fontSize:13,fontWeight:600,color:editId?T.orange:T.text,marginBottom:12}}>{editId?'Edit note':'New note'}</div>
       <div style={S.row}>
         <div style={S.col}><label style={S.label}>Bank Account</label><select style={S.select} value={form.bank_account_code} onChange={e=>set('bank_account_code',e.target.value)}><option value="">Any account</option>{(bankAccts||[]).map(a=><option key={a.code} value={a.code}>{acctLabel(a.code,a.name)}</option>)}</select></div>
-        <div style={S.col}><label style={S.label}>Date From</label><input ref={dateRef} style={S.input} type="date" value={form.match_date} onChange={e=>set('match_date',e.target.value)}/></div>
-        <div style={S.col}><label style={S.label}>Date To (optional)</label><input ref={dateToRef} style={S.input} type="date" value={form.match_date_to} min={form.match_date||undefined} onChange={e=>set('match_date_to',e.target.value)}/></div>
+        <div style={S.col}><label style={S.label}>Transaction Date</label><input ref={dateRef} style={S.input} type="date" value={form.match_date} onChange={e=>set('match_date',e.target.value)}/></div>
       </div>
       <div style={S.row}>
         <div style={S.col}><label style={S.label}>Wire Amount (signed)</label><input ref={amountRef} style={S.input} type="number" step="0.01" placeholder="-250000.00 (out) / 250000.00 (in)" value={form.match_amount} onChange={e=>set('match_amount',e.target.value)}/></div>
@@ -4481,7 +4478,7 @@ function WireNotesModal({entityId,selAcct,bankAccts,accounts,setAccounts,setBank
       <th style={S.th}>Bank Acct</th><th style={S.th}>Date</th><th style={S.thR}>Amount (±tol)</th><th style={S.th}>Keyword</th><th style={S.th}>Codes To</th><th style={S.th}>Dimension</th><th style={S.th}>Note</th><th style={S.th}>Support</th><th style={S.th}>Status</th><th style={S.th}></th>
     </tr></thead><tbody>{notes.map(n=><tr key={n.id} style={n.active?{}:{opacity:0.5}}>
       <td style={{...S.td,fontSize:11}}>{bankName(n.bank_account_code)}</td>
-      <td style={{...S.td,fontSize:11,color:T.textMuted}}>{n.date_from?((n.date_to&&n.date_to!==n.date_from)?(n.date_from+' – '+n.date_to):n.date_from):(n.date_to||'—')}</td>
+      <td style={{...S.td,fontSize:11,color:T.textMuted}}>{n.date_from||n.date_to||'—'}</td>
       <td style={{...S.tdR,fontWeight:700,color:n.match_amount>=0?T.green:T.red}}>{n.match_amount>=0?'+':''}{fmt(n.match_amount)}{Number(n.amount_tolerance)>0?<span style={{color:T.textMuted,fontWeight:400,fontSize:11}}> ±{fmt(n.amount_tolerance)}</span>:null}</td>
       <td style={{...S.td,fontSize:11}}>{n.desc_keyword||'—'}</td>
       <td style={{...S.td,fontSize:11}} title={n.account_code?acctName(n.account_code):''}>{n.account_code?acctName(n.account_code):'—'}</td>
