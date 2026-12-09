@@ -14382,6 +14382,56 @@ app.get('/api/admin/backup', backupAuth, async (req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Deal Pipeline integration (read-only). The standalone Banyan Pipeline app
+// calls this nightly to pull, per pursuit job (dim_projects.name), the
+// balance of every GL account tagged to that job, so it can show pursuit costs
+// spent and earnest money deposits without anyone typing them in.
+// Auth: header X-Pipeline-Key must equal env PIPELINE_API_KEY. Disabled when
+// the env var is unset. Never writes anything.
+// GET /api/integrations/pipeline/job-balances?as_of=YYYY-MM-DD
+// ---------------------------------------------------------------------------
+app.get('/api/integrations/pipeline/job-balances', (req, res) => {
+  const expected = process.env.PIPELINE_API_KEY || '';
+  const given = String(req.headers['x-pipeline-key'] || '');
+  const _c = require('crypto');
+  const ok = expected.length >= 24 && given.length === expected.length &&
+    _c.timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+  if (!ok) return res.status(401).json({ error: 'Unauthorized' });
+  const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.as_of || '')) ? req.query.as_of : '9999-12-31';
+  try {
+    const rows = db.prepare(`
+      SELECT TRIM(p.name) AS job_name, jl.account_code,
+             MAX(a.name) AS account_name, MAX(a.type) AS account_type,
+             ROUND(SUM(COALESCE(jl.debit,0) - COALESCE(jl.credit,0)), 2) AS balance,
+             MAX(je.date) AS last_activity,
+             GROUP_CONCAT(DISTINCT e.code) AS entity_codes
+      FROM journal_lines jl
+      JOIN journal_entries je ON je.id = jl.entry_id
+      JOIN dim_projects p ON p.id = CAST(jl.project_id AS INTEGER)
+      JOIN entities e ON e.id = je.entity_id
+      LEFT JOIN accounts a ON a.entity_id = je.entity_id AND a.code = jl.account_code
+      WHERE jl.project_id IS NOT NULL AND jl.project_id <> '' AND je.date <= ?
+      GROUP BY TRIM(p.name), jl.account_code
+      HAVING ABS(balance) >= 0.005
+      ORDER BY job_name, jl.account_code`).all(asOf);
+    // Keyed by job NAME: a job that exists in several entities is one pursuit.
+    const jobs = {};
+    for (const r of rows) {
+      const k = r.job_name;
+      if (!jobs[k]) jobs[k] = { job_name: r.job_name, entity_codes: [], last_activity: r.last_activity, accounts: [] };
+      const j = jobs[k];
+      if (r.last_activity > j.last_activity) j.last_activity = r.last_activity;
+      for (const c of String(r.entity_codes || '').split(',')) if (c && !j.entity_codes.includes(c)) j.entity_codes.push(c);
+      j.accounts.push({ code: r.account_code, name: r.account_name || '', type: r.account_type || '', balance: r.balance });
+    }
+    res.json({ as_of: asOf === '9999-12-31' ? null : asOf, generated_at: new Date().toISOString(), jobs: Object.values(jobs) });
+  } catch (e) {
+    console.error('[pipeline] job-balances failed:', e);
+    res.status(500).json({ error: 'Failed to build job balances' });
+  }
+});
+
 // Any unmatched /api/* request (any method) returns a JSON 404 rather than
 // falling through to the SPA shell (GET) or Express's default HTML 404 (POST/PUT/
 // DELETE) — both of which make the client's res.json() throw "Unexpected token '<'".
