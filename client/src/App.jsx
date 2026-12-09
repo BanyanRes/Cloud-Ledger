@@ -5278,9 +5278,8 @@ function AccountDrillDownModal({entityId,entityName,acct,from:fromProp,to:toProp
   // hides its own X scrollbar and is scrolled programmatically in sync.
   const bodyScrollRef=useRef(null);const topScrollRef=useRef(null);
   const[hScrollW,setHScrollW]=useState(0);
-  const syncing=useRef(false);
-  const syncFromBody=()=>{if(syncing.current){syncing.current=false;return;}const b=bodyScrollRef.current,t=topScrollRef.current;if(!b||!t)return;const bMax=b.scrollWidth-b.clientWidth,tMax=t.scrollWidth-t.clientWidth;syncing.current=true;t.scrollLeft=bMax>0?(b.scrollLeft/bMax)*tMax:0;};
-  const syncFromTop=()=>{if(syncing.current){syncing.current=false;return;}const b=bodyScrollRef.current,t=topScrollRef.current;if(!b||!t)return;const bMax=b.scrollWidth-b.clientWidth,tMax=t.scrollWidth-t.clientWidth;syncing.current=true;b.scrollLeft=tMax>0?(t.scrollLeft/tMax)*bMax:0;};
+  const syncFromBody=()=>{const b=bodyScrollRef.current,t=topScrollRef.current;if(!b||!t)return;const bMax=b.scrollWidth-b.clientWidth,tMax=t.scrollWidth-t.clientWidth;const target=bMax>0?(b.scrollLeft/bMax)*tMax:0;if(Math.abs(t.scrollLeft-target)>1)t.scrollLeft=target;};
+  const syncFromTop=()=>{const b=bodyScrollRef.current,t=topScrollRef.current;if(!b||!t)return;const bMax=b.scrollWidth-b.clientWidth,tMax=t.scrollWidth-t.clientWidth;const target=tMax>0?(t.scrollLeft/tMax)*bMax:0;if(Math.abs(b.scrollLeft-target)>1)b.scrollLeft=target;};
   // Beginning balance is the account balance as of the day before 'from', fetched
   // directly so the window can be any custom range (not just trailing-12mo).
   const prevDay=(d)=>{const x=new Date(d+'T00:00:00');x.setDate(x.getDate()-1);return _ymd(x);};
