@@ -1,10 +1,13 @@
 # CloudLedger - file the SIGNED Time Allocation report back into the folder.
 #
-# Scans Jimmy's Outlook Inbox (desktop COM) for a reply from Ben or Dianne that
-# carries the signed Time Allocation PDF, and saves it next to the generated
-# files as "<Month> <Year> Portfolio Company Time Allocation - Jimmy Yun - signed.pdf".
-# Idempotent: skips any month whose "- signed" file already exists. Never sends,
-# deletes, or marks mail; it only reads and saves attachments.
+# Scans Jimmy's Outlook Inbox (desktop COM) for a reply from Ben or Dianne (incl.
+# the DocuSign "Completed" envelope) that carries the signed Time Allocation PDF,
+# and saves it as "<Month> <Year> Portfolio Company Time Allocation - Jimmy Yun -
+# signed.pdf". When it files a month, it also removes that month's unsigned
+# generated PDF ("<stem>.pdf"), so the signed copy replaces it; the .xlsx source
+# is left in place. Idempotent: skips any month whose "- signed" file already
+# exists. It never sends, deletes, or marks any mail; it only reads mail and
+# saves/removes files in the report folder.
 #
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File ta-file-signed.ps1 [-DaysBack 45] [-WhatIf]
 param(
@@ -61,12 +64,18 @@ foreach ($m in $items) {
       if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
       $stem = "$monthFull $year Portfolio Company Time Allocation - Jimmy Yun"
       $dest = Join-Path $destDir ($stem + ' - signed.pdf')
+      $unsigned = Join-Path $destDir ($stem + '.pdf')   # the generated (unsigned) PDF the signed copy replaces
       if (Test-Path -LiteralPath $dest) { $skipped++; continue }
       if ($WhatIf) {
         Write-Output ("WOULD-FILE | " + $m.ReceivedTime.ToString('yyyy-MM-dd') + " | from=" + $smtp + " | -> " + $dest)
+        if (Test-Path -LiteralPath $unsigned) { Write-Output ("WOULD-REPLACE | removes unsigned -> " + $unsigned) }
       } else {
         $att.SaveAsFile($dest)
         Write-Output ("FILED | " + $monthFull + " " + $year + " | from=" + $smtp + " | -> " + $dest)
+        if (Test-Path -LiteralPath $unsigned) {
+          try { Remove-Item -LiteralPath $unsigned -ErrorAction Stop; Write-Output ("REPLACED | removed unsigned -> " + $unsigned) }
+          catch { Write-Output ("WARN could not remove unsigned (" + $unsigned + "): " + $_.Exception.Message) }
+        }
       }
       $filed++
     }
