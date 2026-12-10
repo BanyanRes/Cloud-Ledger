@@ -539,7 +539,7 @@ function JournalEntryModal({entityId,entityName,isTurnkeyEntity,dimsEnabled,user
   const showDims=showProject||showLocation||showClass;
   const projOpts=useDimProjects
     ?dimProjects.map(pr=>({v:'project:'+pr.id,label:'Project — '+(pr.code&&pr.code!==pr.name?pr.code+' — '+pr.name:pr.name)}))
-    :projects.map(pr=>({v:'project:'+pr.turnkey_project_id,label:'Project — '+pr.project_code+' — '+pr.project_name}));
+    :dimProjects.map(pr=>({v:'project:'+pr.id,label:'Project — '+(pr.code&&pr.code!==pr.name?pr.code+' — '+pr.name:pr.name)}));
   const locOpts=locations.map(loc=>({v:'location:'+loc.id,label:locationTerm()+' — '+(loc.code?loc.code+' — ':'')+loc.name}));
   const clsOpts=classes.map(c=>({v:'class:'+c.id,label:classTerm()+' — '+(c.code?c.code+' — ':'')+c.name}));
   const _dimId=v=>{const s=String(v);const m=/^(\d+)\.0+$/.exec(s);return m?m[1]:s;};
@@ -3010,7 +3010,7 @@ function EditJEModal({entityId,entityName,dimsEnabled=true,isTurnkeyEntity=false
   const showDims=showProject||showLocation||showClass;
   const projOpts=useDimProjects
     ?dimProjects.map(pr=>({v:'project:'+pr.id,label:'Project — '+(pr.code&&pr.code!==pr.name?pr.code+' — '+pr.name:pr.name)}))
-    :projects.map(pr=>({v:'project:'+pr.turnkey_project_id,label:'Project — '+pr.project_code+' — '+pr.project_name}));
+    :dimProjects.map(pr=>({v:'project:'+pr.id,label:'Project — '+(pr.code&&pr.code!==pr.name?pr.code+' — '+pr.name:pr.name)}));
   const locOpts=locations.map(loc=>({v:'location:'+loc.id,label:locationTerm()+' — '+(loc.code?loc.code+' — ':'')+loc.name}));
   const clsOpts=classes.map(c=>({v:'class:'+c.id,label:classTerm()+' — '+(c.code?c.code+' — ':'')+c.name}));
   const _dimId=v=>{const s=String(v);const m=/^(\d+)\.0+$/.exec(s);return m?m[1]:s;};
@@ -3145,7 +3145,7 @@ function RecurringTemplatesModal({entityId,entityName,dimsEnabled=true,onClose,o
   const showProject=isTurnkeyEntity||useDimProjects;
   const showLocation=dimsEnabled&&locations.length>0;const showClass=dimsEnabled&&classes.length>0;
   const showDims=showProject||showLocation||showClass;
-  const projOpts=useDimProjects?dimProjects.map(pr=>({v:'project:'+pr.id,label:'Project — '+(pr.code&&pr.code!==pr.name?pr.code+' — '+pr.name:pr.name)})):tkProjects.map(pr=>({v:'project:'+pr.turnkey_project_id,label:'Project — '+pr.project_code+' — '+pr.project_name}));
+  const projOpts=useDimProjects?dimProjects.map(pr=>({v:'project:'+pr.id,label:'Project — '+(pr.code&&pr.code!==pr.name?pr.code+' — '+pr.name:pr.name)})):dimProjects.map(pr=>({v:'project:'+pr.id,label:'Project — '+(pr.code&&pr.code!==pr.name?pr.code+' — '+pr.name:pr.name)}));
   const locOpts=locations.map(loc=>({v:'location:'+loc.id,label:locationTerm()+' — '+(loc.code?loc.code+' — ':'')+loc.name}));
   const clsOpts=classes.map(c=>({v:'class:'+c.id,label:classTerm()+' — '+(c.code?c.code+' — ':'')+c.name}));
   const _dimId=v=>{const s=String(v);const m=/^(\d+)\.0+$/.exec(s);return m?m[1]:s;};
