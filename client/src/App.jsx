@@ -1286,10 +1286,9 @@ export default function App(){
       <div style={{display:'flex',alignItems:'center',gap:10}}><Logo size={32}/>{!sidebarCol&&<div style={{fontSize:17,fontWeight:800,color:T.textBright}}>CloudLedger</div>}</div>
       <div style={{width:1,height:28,background:T.border}}/>{_activeEnt&&<button style={{...S.btnGhost,fontSize:18,padding:'4px 8px',lineHeight:1}} title={'Open '+_activeEnt.name+' Workpapers'} onClick={()=>setWpEntity(_activeEnt)}>📁</button>}<EntityPicker entities={entities} activeId={activeEntity} onSelect={setActiveEntity} onManage={()=>setPage('entities')} defaultId={defaultEntityId} onSetDefault={setDefaultEntity}/>{entities.length>0&&<GlobalSearch entities={entities} activeEntity={activeEntity} onSelectEntity={setActiveEntity} onGo={setPage} onPickJE={(id)=>{setPendingJEId(id);setPage('journal');}} onPickAccount={(code)=>{setPendingAcctCode(code);setPage('coa');}}/>}</div>
       <div style={{display:'flex',alignItems:'center',gap:10}}>
-        {canEdit&&activeEntity&&<button style={{...S.btnP,position:'relative'}} onClick={()=>setShowJE(true)}>+ Journal Entry{jeHasContent&&<span style={{position:'absolute',top:-3,right:-3,width:8,height:8,borderRadius:4,background:T.orange,border:'2px solid #fff'}}/>}</button>}
-        <span style={{fontSize:13,fontWeight:500}}>{titleName(user.name)}</span><span style={S.badge}>{user.role}</span>
+        {canEdit&&activeEntity&&<button style={{...S.btnP,padding:'7px 16px',borderRadius:T.radiusSm,border:'1px solid '+T.accent,position:'relative'}} onClick={()=>setShowJE(true)}>+ Journal Entry{jeHasContent&&<span style={{position:'absolute',top:-3,right:-3,width:8,height:8,borderRadius:4,background:T.orange,border:'2px solid #fff'}}/>}</button>}
         <button style={S.btnS} onClick={()=>setShowChangePw(true)}>Settings</button>
-        <button style={S.btnS} onClick={()=>{api.clearToken();setUser(null);}}>Sign Out</button></div></div>
+        </div></div>
     <div style={S.body}><div style={S.sidebar(sidebarCol)}>
       <div style={S.navItem(page==='dashboard',sidebarCol)} onClick={()=>{setOpenCat(null);setPage('dashboard');}} title="Dashboard">
         {sidebarCol?<span style={{display:'inline-block',width:18,textAlign:'center',fontSize:15}}>{NI.dashboard}</span>
