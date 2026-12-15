@@ -32,6 +32,7 @@
 const path = require('path');
 const fs = require('fs');
 const ExcelJS = require('exceljs');
+const { setAcctCode } = require('./xlsxAcctCode');
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -379,7 +380,7 @@ function buildLeadsheet(wb, cd, entityName, m, rowsForCat, ref) {
   for (const a of rowsForCat) {
     const rr = ref.get(a.code) || {};
     const sheet = rr.sheet;
-    ws.getCell('B' + r).value = a.code; ws.getCell('B' + r).font = F(); ws.getCell('B' + r).alignment = { horizontal: 'left' };
+    setAcctCode(ws.getCell('B' + r), a.code); ws.getCell('B' + r).font = F(); ws.getCell('B' + r).alignment = { horizontal: 'left' };
     ws.getCell('C' + r).value = a.name; ws.getCell('C' + r).font = F(); ws.getCell('C' + r).alignment = { horizontal: 'left' };
     const wcell = ws.getCell('D' + r);
     if (sheet) { wcell.value = { formula: 'HYPERLINK("#' + qn(sheet) + '!A1","\u2192 WP")' }; }
@@ -521,14 +522,14 @@ function buildWorkbook(data) {
   let pr = PHR + 1;
   pl.getCell('B' + pr).value = 'REVENUE'; pl.getCell('B' + pr).font = F({ bold: true }); pr++;
   const revFirst = pr;
-  for (const x of ni.end.revenue) { pl.getCell('B' + pr).value = x.code; pl.getCell('B' + pr).font = F(); pl.getCell('C' + pr).value = x.name; pl.getCell('C' + pr).font = F(); const c = pl.getCell('D' + pr); c.value = x.amt; c.numFmt = ACCT; c.font = F(); pr++; }
+  for (const x of ni.end.revenue) { setAcctCode(pl.getCell('B' + pr), x.code); pl.getCell('B' + pr).font = F(); pl.getCell('C' + pr).value = x.name; pl.getCell('C' + pr).font = F(); const c = pl.getCell('D' + pr); c.value = x.amt; c.numFmt = ACCT; c.font = F(); pr++; }
   const revLast = pr - 1;
   pl.getCell('C' + pr).value = 'Total revenue'; pl.getCell('C' + pr).font = F({ bold: true });
   const totRevCell = 'D' + pr; { const c = pl.getCell(totRevCell); c.numFmt = ACCT; c.font = F({ bold: true }); c.border = { top: THIN }; c.value = revLast >= revFirst ? { formula: 'SUM(D' + revFirst + ':D' + revLast + ')' } : 0; }
   pr += 2;
   pl.getCell('B' + pr).value = 'EXPENSES'; pl.getCell('B' + pr).font = F({ bold: true }); pr++;
   const expFirst = pr;
-  for (const x of ni.end.expense) { pl.getCell('B' + pr).value = x.code; pl.getCell('B' + pr).font = F(); pl.getCell('C' + pr).value = x.name; pl.getCell('C' + pr).font = F(); const c = pl.getCell('D' + pr); c.value = x.amt; c.numFmt = ACCT; c.font = F(); pr++; }
+  for (const x of ni.end.expense) { setAcctCode(pl.getCell('B' + pr), x.code); pl.getCell('B' + pr).font = F(); pl.getCell('C' + pr).value = x.name; pl.getCell('C' + pr).font = F(); const c = pl.getCell('D' + pr); c.value = x.amt; c.numFmt = ACCT; c.font = F(); pr++; }
   const expLast = pr - 1;
   pl.getCell('C' + pr).value = 'Total expenses'; pl.getCell('C' + pr).font = F({ bold: true });
   const totExpCell = 'D' + pr; { const c = pl.getCell(totExpCell); c.numFmt = ACCT; c.font = F({ bold: true }); c.border = { top: THIN }; c.value = expLast >= expFirst ? { formula: 'SUM(D' + expFirst + ':D' + expLast + ')' } : 0; }

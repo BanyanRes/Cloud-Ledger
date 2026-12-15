@@ -25,6 +25,7 @@
 const path = require('path');
 const fs = require('fs');
 const ExcelJS = require('exceljs');
+const { setAcctCode } = require('./xlsxAcctCode');
 
 // The four CLRF portfolio companies. CloudLedger has no parent/child or
 // consolidation relationship on `entities`, so membership is declared here. Add a
@@ -230,7 +231,7 @@ function buildWorkbook(data) {
     row.getCell(2).value = p.entity_id; row.getCell(2).font = F();
     row.getCell(3).value = q.start; row.getCell(3).font = F();
     row.getCell(4).value = q.end; row.getCell(4).font = F();
-    row.getCell(5).value = code; row.getCell(5).font = F();
+    setAcctCode(row.getCell(5), code); row.getCell(5).font = F();
     row.getCell(6).value = name; row.getCell(6).font = F();
     row.getCell(7).value = cat; row.getCell(7).font = F();
     const c = row.getCell(8); c.value = amt; c.font = BLUE; c.numFmt = MONEY;
@@ -425,7 +426,7 @@ function buildWorkbook(data) {
     for (const x of p.revenue) {
       const row = fr.getRow(r);
       row.getCell(1).value = p.label; row.getCell(1).font = F();
-      row.getCell(2).value = x.code; row.getCell(2).font = F();
+      setAcctCode(row.getCell(2), x.code); row.getCell(2).font = F();
       row.getCell(3).value = x.name; row.getCell(3).font = F();
       const c = row.getCell(4); c.value = x.amount; c.font = BLUE; c.numFmt = MONEY;
       r += 1;

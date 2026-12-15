@@ -17,6 +17,7 @@
 //                          amount, summing to the account's TB balance, plus a
 //                          "Contributed Capital per GL" reconciliation to the TB.
 
+const { setAcctCode } = require('./xlsxAcctCode');
 const FONT = 'Verdana', SIZE = 8;
 const ACCT = '_(* #,##0.00_);_(* \\(#,##0.00\\);_(* "-"??_);_(@_)';
 const F = (o = {}) => Object.assign({ name: FONT, size: SIZE }, o);
@@ -547,7 +548,7 @@ function renderFixedAssets(wb, d) {
   const num = (r, col, v, bold) => { const c = ws.getCell(r, col); c.value = r2(v); c.font = F(bold ? { bold: true } : {}); c.numFmt = ACCT; };
   const first = 6; let row = 6, tB = 0, tA = 0, tD = 0, tE = 0;
   for (const a of fa) {
-    ws.getCell(row, 1).value = /^\d+$/.test(String(a.code)) ? Number(a.code) : a.code; ws.getCell(row, 1).font = F();
+    setAcctCode(ws.getCell(row, 1), a.code); ws.getCell(row, 1).font = F();
     ws.getCell(row, 2).value = a.name; ws.getCell(row, 2).font = F();
     num(row, 3, a.beginning); num(row, 4, a.additions); num(row, 5, a.disposals);
     fcell(ws, row, 6, 'C' + row + '+D' + row + '-E' + row, a.ending); // Ending = Beginning + Additions - Disposals
@@ -576,7 +577,7 @@ function renderAmortization(wb, d) {
   ws.getCell('A3').value = (d.p.mode === 'monthly' ? d.p.periodLine : 'Year Ended December 31, ' + d.p.year); ws.getCell('A3').font = F();
   ['Code', 'Account', 'Beginning', 'Additions', 'Amortization', 'Ending'].forEach((h, i) => { const c = ws.getCell(5, i + 1); c.value = h; c.font = F({ bold: true }); });
   const num = (r, col, v, bold) => { const c = ws.getCell(r, col); c.value = r2(v); c.font = F(bold ? { bold: true } : {}); c.numFmt = ACCT; };
-  const codeCell = (r, a) => { const c = ws.getCell(r, 1); c.value = /^\d+$/.test(String(a.code)) ? Number(a.code) : a.code; c.font = F(); ws.getCell(r, 2).value = a.name; ws.getCell(r, 2).font = F(); };
+  const codeCell = (r, a) => { const c = ws.getCell(r, 1); setAcctCode(c, a.code); c.font = F(); ws.getCell(r, 2).value = a.name; ws.getCell(r, 2).font = F(); };
   const first = 6; let row = 6, tBeg = 0, tAdd = 0, tAmort = 0, tEnd = 0;
   for (const a of am.cost) {
     codeCell(row, a); num(row, 3, a.beginning); num(row, 4, a.additions);

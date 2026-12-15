@@ -26,6 +26,7 @@
 const path = require('path');
 const fs = require('fs');
 const ExcelJS = require('exceljs');
+const { setAcctCode } = require('./xlsxAcctCode');
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
@@ -385,7 +386,7 @@ function buildWorkbook(data) {
       r++;
       for (const a of rowsForCat) {
         const rr = ref.get(a.code);
-        ws.getCell('A' + r).value = a.code; ws.getCell('A' + r).font = F();
+        setAcctCode(ws.getCell('A' + r), a.code); ws.getCell('A' + r).font = F();
         ws.getCell('B' + r).value = a.cp ? a.cp.name : '(no CL entity — confirm manually)'; ws.getCell('B' + r).font = F();
         // Our net receivable on this account: asset +, liability -.
         const ourSign = a.type === 'Asset' ? '' : '-';
@@ -410,7 +411,7 @@ function buildWorkbook(data) {
   let pr = 6;
   pl.getCell('A' + pr).value = 'REVENUE'; pl.getCell('A' + pr).font = F({ bold: true }); pr++;
   const revFirst = pr;
-  for (const x of ni.end.revenue) { pl.getCell('A' + pr).value = x.code; pl.getCell('A' + pr).font = F(); pl.getCell('B' + pr).value = x.name; pl.getCell('B' + pr).font = F(); setMoney(pl, 'C' + pr, x.amt); pr++; }
+  for (const x of ni.end.revenue) { setAcctCode(pl.getCell('A' + pr), x.code); pl.getCell('A' + pr).font = F(); pl.getCell('B' + pr).value = x.name; pl.getCell('B' + pr).font = F(); setMoney(pl, 'C' + pr, x.amt); pr++; }
   const revLast = pr - 1;
   pl.getCell('B' + pr).value = 'Total revenue'; pl.getCell('B' + pr).font = F({ bold: true });
   const totRevCell = 'C' + pr;
@@ -418,7 +419,7 @@ function buildWorkbook(data) {
   pr += 2;
   pl.getCell('A' + pr).value = 'EXPENSES'; pl.getCell('A' + pr).font = F({ bold: true }); pr++;
   const expFirst = pr;
-  for (const x of ni.end.expense) { pl.getCell('A' + pr).value = x.code; pl.getCell('A' + pr).font = F(); pl.getCell('B' + pr).value = x.name; pl.getCell('B' + pr).font = F(); setMoney(pl, 'C' + pr, x.amt); pr++; }
+  for (const x of ni.end.expense) { setAcctCode(pl.getCell('A' + pr), x.code); pl.getCell('A' + pr).font = F(); pl.getCell('B' + pr).value = x.name; pl.getCell('B' + pr).font = F(); setMoney(pl, 'C' + pr, x.amt); pr++; }
   const expLast = pr - 1;
   pl.getCell('B' + pr).value = 'Total expenses'; pl.getCell('B' + pr).font = F({ bold: true });
   const totExpCell = 'C' + pr;
@@ -451,7 +452,7 @@ function buildWorkbook(data) {
     const first = lr;
     for (const a of acctRows.filter((x) => x.type === ty)) {
       const rr = ref.get(a.code);
-      ls.getCell('A' + lr).value = a.code; ls.getCell('A' + lr).font = F();
+      setAcctCode(ls.getCell('A' + lr), a.code); ls.getCell('A' + lr).font = F();
       ls.getCell('B' + lr).value = a.name; ls.getCell('B' + lr).font = F();
       ls.getCell('C' + lr).value = rr ? rr.tab : ''; ls.getCell('C' + lr).font = SMALLI;
       if (rr) {

@@ -36,6 +36,7 @@ const path = require('path');
 const fs = require('fs');
 const ExcelJS = require('exceljs');
 const multer = require('multer');
+const { setAcctCode } = require('./xlsxAcctCode');
 const eq = require('./taxpackage_equity');
 const fin = require('./financials');
 
@@ -306,8 +307,7 @@ function buildTB(wb, d) {
   });
   let row = 6; const firstRow = row; const plRows = [];
   for (const t of tb) {
-    const codeVal = (numCode(t.code) !== Number.POSITIVE_INFINITY && /^\d+$/.test(t.code)) ? Number(t.code) : t.code;
-    ws.getCell(row, 1).value = codeVal; ws.getCell(row, 1).font = F();
+    setAcctCode(ws.getCell(row, 1), t.code); ws.getCell(row, 1).font = F();
     ws.getCell(row, 2).value = t.name; ws.getCell(row, 2).font = F();
     ws.getCell(row, 3).value = t.type; ws.getCell(row, 3).font = F();
     const dr = t.closing > 0 ? t.closing : null;
