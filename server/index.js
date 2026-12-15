@@ -12055,13 +12055,17 @@ require('./usccapital').registerUscCapitalRoutes(app, {
 // Builds Muha K. Kim's semi-monthly contractor invoices from the agreement terms
 // and emails each one to the Bill.com inbox N calendar days before its invoice
 // date (in-process scheduler, one send per invoice). See server/muhainvoice.js.
-require('./muhainvoice').registerMuhaInvoiceRoutes(app, {
-  db,
-  auth,
-  requireRole,
-  getResendKey: () => RESEND_API_KEY,
-  getFromEmail: () => (process.env.AR_FROM_EMAIL || RESET_FROM_EMAIL),
-});
+// DISABLED 2026-12-15: Muha K. Kim is no longer a contractor. Routes + the
+// auto-send scheduler are turned off so no further MK- invoices are generated
+// or emailed to Bill.com. Module (server/muhainvoice.js) and historical data
+// retained; re-enable by uncommenting if the engagement resumes.
+// require('./muhainvoice').registerMuhaInvoiceRoutes(app, {
+//   db,
+//   auth,
+//   requireRole,
+//   getResendKey: () => RESEND_API_KEY,
+//   getFromEmail: () => (process.env.AR_FROM_EMAIL || RESET_FROM_EMAIL),
+// });
 
 // ═══ Administration: AM Fee Invoices (monthly/quarterly asset-management fees) ═══
 // Issues Banyan Residential's asset-management fee invoices as native A/R

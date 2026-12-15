@@ -1247,7 +1247,6 @@ export default function App(){
     {key:'ADMINISTRATION',adminOnly:true,label:'Administration',icon:'⚙️',items:[
       {id:'assignment',label:'Assignment of Interest',icon:'📝',section:'administration'},
       {id:'usc_capital',label:'USC Capital Statements',icon:'📄',section:'administration'},
-      {id:'muha_invoice',label:'Muha Invoice',icon:'🧾',section:'administration'},
       {id:'auto_emails',label:'Automatic Emails',icon:'📧',section:'administration'},
       {id:'am_fee',label:'AM Fee Invoices',icon:'🧾',section:'administration'},{id:'compliance_certs',label:'Compliance Certificates',icon:'📑',section:'administration'},
       {id:'time_allocation',label:'Time Allocation',icon:'⏱️',section:'administration'},
@@ -1331,7 +1330,6 @@ export default function App(){
         {page==='org_structure'&&canAccess('intercompany')&&<OrgStructurePage entities={entities} canEdit={canEdit} key={'org-'+rk}/>}
         {page==='assignment'&&canAccess('administration')&&<AssignmentPage entities={entities} user={user} key={'asg-'+rk}/>}
         {page==='usc_capital'&&canAccess('administration')&&<UscCapitalStatements user={user} key={'usc-'+rk}/>}
-        {page==='muha_invoice'&&canAccess('administration')&&<MuhaInvoice user={user} key={'muha-'+rk}/>}
         {page==='auto_emails'&&canAccess('administration')&&<AutoEmails user={user} key={'ae-'+rk}/>}
         {page==='am_fee'&&canAccess('administration')&&<AmFeeInvoices user={user} key={'amfee-'+rk}/>}
         {page==='compliance_certs'&&canAccess('administration')&&<ComplianceCertificates user={user} key={'cc-'+rk}/>}
