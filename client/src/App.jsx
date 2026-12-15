@@ -115,7 +115,7 @@ const clrfForceDims = () => _activeEntityCode === 'COUNTYLI1';
 // under every subtotal, a double rule under the grand total. The community
 // SheetJS build used below cannot write cell borders at all, so a report that
 // wants them has no other path. Without `opts.style` nothing changes.
-function exportToExcel(data, fn, opts) { opts = opts || {}; const moneyFmt = opts.numFmt || '#,##0.00;(#,##0.00)';
+function exportToExcel(data, fn, opts) { opts = opts || {}; const moneyFmt = opts.numFmt || '#,##0.00;(#,##0.00)'; const ACCT_CODE_FMT = '0_);(0)';
   // Safety net for every export: values pulled from the ledger can arrive as
   // numeric STRINGS (the legacy GL import stored some amounts as text). Excel
   // cannot run a formula or SUM over a text cell — that is what produced the
@@ -128,11 +128,11 @@ function exportToExcel(data, fn, opts) { opts = opts || {}; const moneyFmt = opt
   if (opts.style) {
     const _p = String(_activeEntityFileTag || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
     const _name = (_p && fn.indexOf(_p + '_') !== 0) ? (_p + '_' + fn) : fn;
-    api.postStyledXlsx({ filename: _name, rows: data, formulas: opts.formulas || [], numFmt: moneyFmt, plainCols: opts.plainCols || [], style: opts.style })
+    api.postStyledXlsx({ filename: _name, rows: data, formulas: opts.formulas || [], numFmt: moneyFmt, plainCols: opts.plainCols || [], acctCols: opts.acctCols || [], style: opts.style })
       .then(out => { if (!out) return; const url = URL.createObjectURL(out.blob); const a = document.createElement('a'); a.href = url; a.download = out.filename || _name; a.click(); URL.revokeObjectURL(url); })
       .catch(e => { console.error('styled export failed', e); alert('Excel export failed: ' + e.message); });
     return;
-  } const plain = new Set(opts.plainCols || []); const ws = XLSX.utils.aoa_to_sheet(data); const range = XLSX.utils.decode_range(ws['!ref']); for (let R = range.s.r; R <= range.e.r; R++) { for (let C = range.s.c; C <= range.e.c; C++) { if (plain.has(C)) continue; const cell = ws[XLSX.utils.encode_cell({ r: R, c: C })]; if (cell && cell.t === 'n') cell.z = moneyFmt; } } const fmtLen = v => (typeof v === 'number' ? v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).length : String(v == null ? '' : v).length); const nCols = data.reduce((m, r) => Math.max(m, (r ? r.length : 0)), 0); const colW = []; for (let c = 0; c < nCols; c++) { let w = 8; for (const r of data) { if (r && r[c] != null && r[c] !== '') w = Math.max(w, fmtLen(r[c])); } colW.push({ wch: Math.min(w + 2, 60) }); } ws['!cols'] = colW; if (opts.formulas) { for (const g of (opts.formulas || [])) { if (!g || !g.f) continue; const addr = XLSX.utils.encode_cell({ r: g.r, c: g.c }); const prev = ws[addr]; const cell = { t: 'n', f: g.f, z: moneyFmt }; if (prev && prev.v != null && !isNaN(prev.v)) cell.v = prev.v; ws[addr] = cell; } } const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Report'); const _pfx = String(_activeEntityFileTag || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, ''); const _out = (_pfx && fn.indexOf(_pfx + '_') !== 0) ? (_pfx + '_' + fn) : fn; XLSX.writeFile(wb, _out); }
+  } const plain = new Set(opts.plainCols || []); const acct = new Set(opts.acctCols || []); const ws = XLSX.utils.aoa_to_sheet(data); const range = XLSX.utils.decode_range(ws['!ref']); for (let R = range.s.r; R <= range.e.r; R++) { for (let C = range.s.c; C <= range.e.c; C++) { const cell = ws[XLSX.utils.encode_cell({ r: R, c: C })]; if (!cell || cell.t !== 'n') continue; if (acct.has(C)) cell.z = ACCT_CODE_FMT; else if (!plain.has(C)) cell.z = moneyFmt; } } const fmtLen = v => (typeof v === 'number' ? v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).length : String(v == null ? '' : v).length); const nCols = data.reduce((m, r) => Math.max(m, (r ? r.length : 0)), 0); const colW = []; for (let c = 0; c < nCols; c++) { let w = 8; for (const r of data) { if (r && r[c] != null && r[c] !== '') w = Math.max(w, fmtLen(r[c])); } colW.push({ wch: Math.min(w + 2, 60) }); } ws['!cols'] = colW; if (opts.formulas) { for (const g of (opts.formulas || [])) { if (!g || !g.f) continue; const addr = XLSX.utils.encode_cell({ r: g.r, c: g.c }); const prev = ws[addr]; const cell = { t: 'n', f: g.f, z: moneyFmt }; if (prev && prev.v != null && !isNaN(prev.v)) cell.v = prev.v; ws[addr] = cell; } } const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Report'); const _pfx = String(_activeEntityFileTag || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, ''); const _out = (_pfx && fn.indexOf(_pfx + '_') !== 0) ? (_pfx + '_' + fn) : fn; XLSX.writeFile(wb, _out); }
 // ── Excel formula helpers (used by every report's Export Excel) ──
 // 0-based column index → A1 letter (0→A, 1→B, … 26→AA).
 const XLC = n => { let s = ''; n = n + 1; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
@@ -4261,7 +4261,7 @@ function ChartOfAccounts({entityId,entityName,canEdit}){const[accounts,setAccoun
     const list=accounts.filter(a=>!t||(a.code||'').toLowerCase().includes(t)||(a.name||'').toLowerCase().includes(t)||(a.type||'').toLowerCase().includes(t));
     const d=[[entityName||'Chart of Accounts'],['Chart of Accounts'],['As of '+asOf],[],['Code','Name','Type','Bank/Cash']];
     list.forEach(a=>d.push([a.code,a.name,a.type,a.bank_acct?'Yes':'']));
-    exportToExcel(d,'Chart_of_Accounts_'+asOf+'.xlsx',{plainCols:[0],style:{
+    exportToExcel(d,'Chart_of_Accounts_'+asOf+'.xlsx',{acctCols:[0],style:{
       titleRows:[0],metaRows:[1,2],headerRows:[4],alignCols:{0:'center',1:'left',2:'center',3:'center'},
     }});
   };
@@ -5144,14 +5144,14 @@ function TrialBalance({entityId,entityName,dimsEnabled,isClrf,asOf,setAsOf,canEd
     const last=d.length-1;
     d.push([]);const tr=d.length;d.push(['','','Totals',rnd(actTot.beg),actTot.dr,actTot.cr,rnd(actTot.end)]);
     const F=[];sumCols(F,tr,[3,4,5,6],first,last);
-    exportToExcel(d,'TB_Activity'+(fnameTag?'_'+fnameTag:'')+'_'+validFrom+'_'+validAsOf+'.xlsx',{formulas:F});};
+    exportToExcel(d,'TB_Activity'+(fnameTag?'_'+fnameTag:'')+'_'+validFrom+'_'+validAsOf+'.xlsx',{formulas:F,acctCols:[0]});};
   const doExport=()=>{const lbl=scopeLabel?(' — '+scopeLabel):'';const hdr=['Code','Account','Type'];cols.forEach((c,i)=>{const h=colHead(c,i);hdr.push((h?h+' ':'')+'Debit',(h?h+' ':'')+'Credit');});const d=[[entityName||'Trial Balance'],['Trial Balance'+lbl],['As of '+anchor],[],hdr];
     const first=d.length;
     rows.forEach(r=>{const row=[r.code,r.name,r.type];cols.forEach((c,i)=>{const x=drcr(r.code,i);row.push(x.dr||'',x.cr||'');});d.push(row);});
     const last=d.length-1;
     const tot=['','','Total'];cols.forEach((c,i)=>{tot.push(totDr(i),totCr(i));});d.push([]);const tr=d.length;d.push(tot);
     const F=[],dcols=[];cols.forEach((c,i)=>{dcols.push(3+2*i,4+2*i);});sumCols(F,tr,dcols,first,last);
-    exportToExcel(d,'TB'+(fnameTag?'_'+fnameTag:'')+'_'+anchor+'.xlsx',{formulas:F});};
+    exportToExcel(d,'TB'+(fnameTag?'_'+fnameTag:'')+'_'+anchor+'.xlsx',{formulas:F,acctCols:[0]});};
   const amtStyle={...S.tdR,cursor:'pointer'};
   // ── Activity-TB drill-down ──
   // Every figure in the Activity view opens the GL detail behind it, the way the

@@ -64,6 +64,8 @@ function buildStyledWorkbookBuffer(spec) {
   const st = (spec && spec.style) || {};
   const numFmt = (spec && spec.numFmt) || DEFAULT_NUMFMT;
   const plain = new Set(spec && Array.isArray(spec.plainCols) ? spec.plainCols : []);
+  const acct = new Set(spec && Array.isArray(spec.acctCols) ? spec.acctCols : []);
+  const ACCT_CODE_FMT = '0_);(0)'; // account codes: integer, no 1000 separator, (neg)
   const set = (a) => new Set(Array.isArray(a) ? a : []);
   const titleRows = set(st.titleRows);
   const metaRows = set(st.metaRows);
@@ -88,7 +90,7 @@ function buildStyledWorkbookBuffer(spec) {
       if (v === '' || v == null) return;
       const cell = ws.getCell(r + 1, c + 1);
       cell.value = v;
-      if (typeof v === 'number' && !plain.has(c)) cell.numFmt = numFmt;
+      if (typeof v === 'number') { if (acct.has(c)) cell.numFmt = ACCT_CODE_FMT; else if (!plain.has(c)) cell.numFmt = numFmt; }
     });
   });
 
@@ -100,7 +102,7 @@ function buildStyledWorkbookBuffer(spec) {
     const prev = cell.value;
     const cached = (typeof prev === 'number') ? prev : undefined;
     cell.value = cached === undefined ? { formula: g.f } : { formula: g.f, result: cached };
-    if (!plain.has(g.c)) cell.numFmt = numFmt;
+    if (acct.has(g.c)) cell.numFmt = ACCT_CODE_FMT; else if (!plain.has(g.c)) cell.numFmt = numFmt;
   }
 
   const nCols = rows.reduce((m, r) => Math.max(m, r ? r.length : 0), 0);
