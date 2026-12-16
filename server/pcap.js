@@ -295,6 +295,7 @@ function buildData(ctx, quarter, opts = {}) {
   const MERGE = {
     'James Bloomingdale': 'James and Natalie Bloomingdale',
     'Terminal Refrigerating & Warehousing Corp.': 'Palmatum HR Illiquid, LLC',
+    'Greene 2000 Family Trust': '2000 Family Holdings LLC',
   };
   const MCOLS = ['ytd', 'itd', 'q'];
   const MFIELDS = ['beginning', 'contributions', 'returnOfCapital', 'transfers', 'waivedDevFees',
