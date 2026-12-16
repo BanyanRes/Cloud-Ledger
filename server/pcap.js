@@ -241,6 +241,25 @@ function buildData(ctx, quarter, opts = {}) {
       if (bal > 0) { commitBy[cls.id] = r2(rule.base + bal); waivedSrcBy[cls.id] = r2(bal); }
     }
   }
+  // ── Date-effective transfers of interest (CLRF) ─────────────────────────────
+  // A transfer of interest with a future/period effective date. Before the
+  // effective date the transferor is still the member of record — it holds the
+  // commitment and keeps its own statement, and the transferee does not yet
+  // appear. On/after the effective date the interest folds into the transferee
+  // (the roster fold below). The commitment's going-forward home is the transferee
+  // in investor_commitments, so for a pre-effective as-of we move it back to the
+  // transferor and zero the transferee here (the fund total stays unchanged).
+  const DATED_TRANSFERS = (eid === FUND_EID) ? [
+    { from: 'Greene 2000 Family Trust', to: '2000 Family Holdings LLC', effective: '2027-01-01', commitment: 1000000 },
+  ] : [];
+  const idByName = new Map(classes.map((c) => [c.name, c.id]));
+  for (const t of DATED_TRANSFERS) {
+    if (quarter.end >= t.effective) continue; // on/after: handled by the roster fold
+    const fromId = idByName.get(t.from), toId = idByName.get(t.to);
+    if (fromId == null || toId == null) continue;
+    commitBy[fromId] = r2((commitBy[fromId] || 0) + t.commitment);
+    commitBy[toId] = r2((commitBy[toId] || 0) - t.commitment);
+  }
   const carryBy = opts.carryByClass || {};
   const gpSet = new Set(classes.filter((c) => String(c.partner_type || '').toUpperCase() === 'GP').map((c) => Number(c.id)));
 
@@ -295,7 +314,6 @@ function buildData(ctx, quarter, opts = {}) {
   const MERGE = {
     'James Bloomingdale': 'James and Natalie Bloomingdale',
     'Terminal Refrigerating & Warehousing Corp.': 'Palmatum HR Illiquid, LLC',
-    'Greene 2000 Family Trust': '2000 Family Holdings LLC',
   };
   const MCOLS = ['ytd', 'itd', 'q'];
   const MFIELDS = ['beginning', 'contributions', 'returnOfCapital', 'transfers', 'waivedDevFees',
@@ -304,8 +322,12 @@ function buildData(ctx, quarter, opts = {}) {
   // Transfers-of-interest line (for the FS Partners' Capital Accounts schedule,
   // which lists the full un-merged roster). The PCAP statements merge/fold.
   if (!opts.noMerge) {
+    // Include date-effective transfers whose effective date has arrived as of this
+    // period end; before then the transferor keeps its own statement (handled above).
+    const activeMerge = Object.assign({}, MERGE);
+    for (const t of DATED_TRANSFERS) { if (quarter.end >= t.effective) activeMerge[t.from] = t.to; }
     const byName = new Map(investors.map((i) => [i.name, i]));
-    for (const [srcName, tgtName] of Object.entries(MERGE)) {
+    for (const [srcName, tgtName] of Object.entries(activeMerge)) {
       const src = byName.get(srcName); if (!src) continue;
       const tgt = byName.get(tgtName);
       if (tgt) {
