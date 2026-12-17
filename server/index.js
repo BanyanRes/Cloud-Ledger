@@ -3680,9 +3680,10 @@ app.get('/api/entities/:eid/entries', auth, requireEntityAccess(), (req, res) =>
   const lineStmt = db.prepare(`SELECT jl.*, dp.name AS project_name, dp.code AS project_code,
       dc.name AS class_name, dl.name AS location_name
     FROM journal_lines jl
-    LEFT JOIN dim_projects dp ON dp.id = jl.project_id
-    LEFT JOIN dim_classes dc ON dc.id = jl.class_id
-    LEFT JOIN dim_locations dl ON dl.id = jl.location_id
+    JOIN journal_entries je2 ON je2.id = jl.entry_id
+    LEFT JOIN dim_projects dp ON dp.id = jl.project_id AND dp.entity_id = je2.entity_id
+    LEFT JOIN dim_classes dc ON dc.id = jl.class_id AND dc.entity_id = je2.entity_id
+    LEFT JOIN dim_locations dl ON dl.id = jl.location_id AND dl.entity_id = je2.entity_id
     WHERE jl.entry_id = ?`);
   const attachStmt = db.prepare('SELECT id, original_name, mime_type, size FROM journal_attachments WHERE entry_id = ?');
   res.json(entries.map(e => ({ ...e, lines: lineStmt.all(e.id), attachments: attachStmt.all(e.id) })));
@@ -3697,9 +3698,10 @@ app.get('/api/entities/:eid/entries/:id', auth, requireEntityAccess(), (req, res
   const lines = db.prepare(`SELECT jl.*, dp.name AS project_name, dp.code AS project_code,
       dc.name AS class_name, dl.name AS location_name
     FROM journal_lines jl
-    LEFT JOIN dim_projects dp ON dp.id = jl.project_id
-    LEFT JOIN dim_classes dc ON dc.id = jl.class_id
-    LEFT JOIN dim_locations dl ON dl.id = jl.location_id
+    JOIN journal_entries je2 ON je2.id = jl.entry_id
+    LEFT JOIN dim_projects dp ON dp.id = jl.project_id AND dp.entity_id = je2.entity_id
+    LEFT JOIN dim_classes dc ON dc.id = jl.class_id AND dc.entity_id = je2.entity_id
+    LEFT JOIN dim_locations dl ON dl.id = jl.location_id AND dl.entity_id = je2.entity_id
     WHERE jl.entry_id = ?`).all(e.id);
   const attachments = db.prepare('SELECT id, original_name, mime_type, size FROM journal_attachments WHERE entry_id = ?').all(e.id);
   res.json({ ...e, lines, attachments });
@@ -3716,10 +3718,11 @@ app.get('/api/entities/:eid/entries/:id/xlsx', auth, requireEntityAccess(), asyn
         dp.name AS project_name, dp.code AS project_code,
         dc.name AS class_name, dl.name AS location_name
       FROM journal_lines jl
+      JOIN journal_entries je2 ON je2.id = jl.entry_id
       LEFT JOIN accounts a ON a.entity_id = ? AND a.code = jl.account_code
-      LEFT JOIN dim_projects dp ON dp.id = jl.project_id
-      LEFT JOIN dim_classes dc ON dc.id = jl.class_id
-      LEFT JOIN dim_locations dl ON dl.id = jl.location_id
+      LEFT JOIN dim_projects dp ON dp.id = jl.project_id AND dp.entity_id = je2.entity_id
+      LEFT JOIN dim_classes dc ON dc.id = jl.class_id AND dc.entity_id = je2.entity_id
+      LEFT JOIN dim_locations dl ON dl.id = jl.location_id AND dl.entity_id = je2.entity_id
       WHERE jl.entry_id = ?
       ORDER BY jl.id`).all(req.params.eid, e.id);
     const ent = db.prepare('SELECT name, code FROM entities WHERE id = ?').get(req.params.eid) || {};
@@ -3760,9 +3763,9 @@ app.get('/api/entities/:eid/gl-detail', auth, requireEntityAccess(), (req, res) 
     FROM journal_lines jl
     JOIN journal_entries je ON je.id = jl.entry_id
     LEFT JOIN accounts a ON a.entity_id = je.entity_id AND a.code = jl.account_code
-    LEFT JOIN dim_classes dc ON dc.id = jl.class_id
-    LEFT JOIN dim_locations dl ON dl.id = jl.location_id
-    LEFT JOIN dim_projects dp ON dp.id = jl.project_id
+    LEFT JOIN dim_classes dc ON dc.id = jl.class_id AND dc.entity_id = je.entity_id
+    LEFT JOIN dim_locations dl ON dl.id = jl.location_id AND dl.entity_id = je.entity_id
+    LEFT JOIN dim_projects dp ON dp.id = jl.project_id AND dp.entity_id = je.entity_id
     WHERE je.entity_id = ?${where}
     ORDER BY jl.account_code, je.date, je.entry_num, jl.id
   `).all(...params);
