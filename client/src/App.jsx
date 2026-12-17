@@ -1134,6 +1134,7 @@ export default function App(){
   const isReqEntity = !!(_activeEnt && (_activeEnt.entity_type==='development' || _activeEnt.entity_type==='rail_assets'));
   // County Line Rail Fund — the only entity with the Management Fee workpaper for now.
   const isCLRF = !!(_activeEnt && (_activeEnt.code==='CLRF' || /county\s*line\s*rail\s*fund/i.test(_activeEnt.name||'')));
+  const isBrozDist = !!(_activeEnt && (Number(_activeEnt.id)===2 || Number(_activeEnt.id)===10));
   // Banyan Residential — pays the health-insurance premium and prepares the
   // monthly Insurance Allocation workpaper. Not a development entity, so it has
   // no Requisitions; the allocation is its only workpaper.
@@ -1239,6 +1240,7 @@ export default function App(){
       ...(isCLRF?[{id:'wp_ilpafee',label:'ILPA Fee',icon:'📄',section:'workpapers'}]:[]),
       ...(isCLRF?[{id:'wp_cashflow',label:'Cash Flow Worksheet',icon:'💵',section:'workpapers'}]:[]),
       ...((isCLRF||isSilsbee)?[{id:'wp_capitalcall',label:'Capital Calls',icon:'💰',section:'workpapers'}]:[]),
+      ...(isBrozDist?[{id:'wp_distribution',label:'Distributions',icon:'💸',section:'workpapers'}]:[]),
       ...(isCLRF?[{id:'wp_other',label:'Other Workpapers',icon:'🗂️',section:'workpapers'}]:[]),
       ...(isBanyanRes?[{id:'wp_insalloc',label:'Insurance Allocation',icon:'🩺',section:'workpapers'}]:[]),
       ...(canClaClose?[{id:'wp_cla_monthlyclose',label:(quarterlyCla?'Quarterly':'Monthly')+' Closing Workpapers',icon:'📑',section:'workpapers'}]:[]),
@@ -1372,6 +1374,7 @@ export default function App(){
         {page==='fundrep'&&activeEntity&&!isCLRF&&<div style={{...S.card}}><div style={{fontSize:15,fontWeight:600,color:T.textBright,marginBottom:6}}>Fund Reporting is only for fund entities</div><div style={{fontSize:13,color:T.textMuted,lineHeight:1.5,maxWidth:640}}>{entityName} is not a limited-partnership fund. The ASC 946 fund statement package (Statement of Assets, Liabilities &amp; Partners&rsquo; Capital, Schedule of Investments, Statement of Operations, Statement of Changes in Partners&rsquo; Capital, and Statement of Cash Flows) applies to fund entities only. Use <strong>Reports &rsaquo; Financial Statements</strong> for this entity&rsquo;s GL statement package.</div></div>}
         {page==='rep_pcapstmt'&&activeEntity&&isCLRF&&<PcapStatementsReport entityId={activeEntity} entityName={entityName} key={activeEntity+'-ps-'+rk}/>}
         {page==='wp_capitalcall'&&activeEntity&&(isCLRF||isSilsbee)&&<CapitalCalls entityId={activeEntity} entityName={entityName} canEdit={canEdit} isCLRF={isCLRF} key={activeEntity+'-cc-'+rk}/>}
+        {page==='wp_distribution'&&activeEntity&&isBrozDist&&<Distributions entityId={activeEntity} entityName={entityName} canEdit={canEdit} key={activeEntity+'-dist-'+rk}/>}
       </>})()}</div></div>
     {showJE&&activeEntity&&<JournalEntryModal entityId={activeEntity} entityName={_activeEnt?_activeEnt.name:''} isTurnkeyEntity={isTurnkeyEntity} dimsEnabled={dimsEnabled} user={user} onClose={()=>setShowJE(false)} onPosted={()=>setRk(k=>k+1)} form={jeForm} setForm={setJeForm} pendingFiles={jePendingFiles} setPendingFiles={setJePendingFiles}/>}
     {showChangePw&&<SettingsModal onClose={()=>setShowChangePw(false)} user={user} onUserUpdate={u=>setUser(u)}/>}
@@ -1383,6 +1386,174 @@ export default function App(){
 // fund's investors (Commitment / Called to Date / Uncalled), exports the calc to
 // Excel, and — once the wording is approved — renders an individual capital-call
 // notice PDF per investor on the County Line Rail letterhead.
+function Distributions({entityId,entityName,canEdit=true}){
+  const money=n=>(n==null||n==='')?'—':Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const pct=n=>(Number(n||0)*100).toFixed(4)+'%';
+  const[list,setList]=useState(null);
+  const[err,setErr]=useState('');const[msg,setMsg]=useState('');
+  const[total,setTotal]=useState('');
+  const[asOf,setAsOf]=useState('');
+  const[distDate,setDistDate]=useState(today());
+  const[preview,setPreview]=useState(null);
+  const[busyPrev,setBusyPrev]=useState(false);
+  const[saving,setSaving]=useState(false);
+  const[busyXl,setBusyXl]=useState(false);
+  const[open,setOpen]=useState(null);
+  const[busyOpen,setBusyOpen]=useState(false);
+  const[cfg,setCfg]=useState(null);
+  const[savingCfg,setSavingCfg]=useState(false);
+  const[gen,setGen]=useState(false);
+  const[recips,setRecips]=useState(null);
+  const[sendCfg,setSendCfg]=useState(null);
+  const[savingR,setSavingR]=useState(false);
+  const[sendingTest,setSendingTest]=useState(false);
+  const[sendingAll,setSendingAll]=useState(false);
+  const[testTo,setTestTo]=useState('');
+
+  const loadList=()=>{api.getDists(entityId).then(d=>setList(d.distributions||[])).catch(e=>setErr(e.message));};
+  useEffect(()=>{setList(null);setOpen(null);setCfg(null);setPreview(null);setTotal('');setErr('');setMsg('');loadList();},[entityId]);
+
+  useEffect(()=>{
+    const t=String(total).trim();
+    if(t===''||isNaN(Number(t))||Number(t)<=0){setPreview(null);return;}
+    let cancelled=false;setBusyPrev(true);
+    api.distPreview(entityId,Number(t),asOf||null)
+      .then(d=>{if(!cancelled)setPreview(d);})
+      .catch(e=>{if(!cancelled)setErr(e.message);})
+      .finally(()=>{if(!cancelled)setBusyPrev(false);});
+    return()=>{cancelled=true;};
+  },[total,asOf,entityId]);
+
+  useEffect(()=>{ if(!open){ api.getDistSettings(entityId).then(sx=>{ setCfg(c=>c||(sx&&sx.notice_config)||null); }).catch(()=>{}); } },[entityId, open]);
+
+  const dl=async(fn)=>{try{const out=await fn();if(!out)return;const url=URL.createObjectURL(out.blob);const a=document.createElement('a');a.href=url;a.download=out.filename;a.click();URL.revokeObjectURL(url);}catch(e){setErr(e.message);}};
+  const exportPreviewXlsx=async()=>{if(!(Number(total)>0))return;setBusyXl(true);setErr('');try{await dl(()=>api.getDistPreviewExcel(entityId,Number(total),asOf,distDate));}finally{setBusyXl(false);}};
+
+  const save=async()=>{
+    if(!(Number(total)>0)){setErr('Enter a total distribution amount greater than zero.');return;}
+    setSaving(true);setErr('');setMsg('');
+    try{
+      const r=await api.createDist(entityId,{total_amount:Number(total),as_of:asOf||null,dist_date:distDate||null,notice_config:cfg||undefined,status:'prepared'});
+      await dl(()=>api.getDistNoticesZip(entityId,r.id));
+      setMsg('Distribution prepared — individual notices generated (one PDF per member, downloaded as a ZIP).');setTotal('');setPreview(null);
+      loadList();await openDist(r.id);
+    }catch(e){setErr(e.message);}finally{setSaving(false);}
+  };
+
+  const openDist=async(id)=>{setBusyOpen(true);setErr('');setMsg('');try{const d=await api.getDist(entityId,id);setOpen(d);setCfg(d.notice_config);}catch(e){setErr(e.message);}finally{setBusyOpen(false);}};
+  const closeDist=()=>{setOpen(null);setCfg(null);setMsg('');loadList();};
+  const del=async(id)=>{if(!window.confirm('Delete this distribution and its calculation? This cannot be undone.'))return;setErr('');setMsg('');try{await api.deleteDist(entityId,id);if(open&&open.dist.id===id){setOpen(null);setCfg(null);}loadList();}catch(e){setErr(e.message);}};
+
+  const setCfgField=(k,v)=>setCfg(c=>({...c,[k]:v}));
+  const saveCfg=async()=>{if(!open)return;setSavingCfg(true);setErr('');setMsg('');try{await api.updateDist(entityId,open.dist.id,{notice_config:cfg});setMsg('Notice wording saved.');}catch(e){setErr(e.message);}finally{setSavingCfg(false);}};
+  const genNotices=async()=>{if(!open)return;setGen(true);setErr('');setMsg('');try{await api.updateDist(entityId,open.dist.id,{notice_config:cfg});await dl(()=>api.getDistNoticesZip(entityId,open.dist.id));setMsg('Individual notices generated (one PDF per member).');}catch(e){setErr(e.message);}finally{setGen(false);}};
+
+  const loadSend=async()=>{if(!open)return;try{const[s2,r]=await Promise.all([api.getDistSettings(entityId),api.getDistRecipients(entityId)]);setSendCfg(s2);setRecips(r.recipients||[]);setTestTo((s2&&s2.test_recipients)||'');}catch(e){setErr(e.message);}};
+  useEffect(()=>{ if(open){loadSend();} else {setRecips(null);setSendCfg(null);} },[open?open.dist.id:0]);
+  const setRecipField=(member,k,v)=>setRecips(rs=>(rs||[]).map(r=>r.member===member?{...r,[k]:v}:r));
+  const saveRecips=async()=>{setSavingR(true);setErr('');setMsg('');try{await api.saveDistRecipients(entityId,(recips||[]).map(r=>({member:r.member,email:r.email,cc_email:r.cc_email,contact_name:r.contact_name})));await api.saveDistSettings(entityId,{from_mailbox:sendCfg.from_mailbox,from_name:sendCfg.from_name,test_recipients:testTo});setMsg('Member emails saved.');await loadSend();}catch(e){setErr(e.message);}finally{setSavingR(false);}};
+  const doSendTest=async()=>{const list2=(testTo||'').split(/[\s,;]+/).map(x=>x.trim()).filter(Boolean);if(!list2.length){setErr('Add at least one test recipient.');return;}setSendingTest(true);setErr('');setMsg('');try{await api.saveDistSettings(entityId,{from_mailbox:sendCfg.from_mailbox,from_name:sendCfg.from_name,test_recipients:testTo});const out=await api.sendDistTest(entityId,open.dist.id,list2);if(out.ok)setMsg('Test notice sent to: '+(out.to||[]).join(', '));else setErr('Test send failed: '+out.error);}catch(e){setErr(e.message);}finally{setSendingTest(false);}};
+  const doSendAll=async()=>{const withEmail=(recips||[]).filter(r=>r.email&&r.email.trim()).length;const missing=(recips||[]).length-withEmail;if(!withEmail){setErr('No member emails on file yet. Add emails and save first.');return;}if(!window.confirm('Send the distribution notice to '+withEmail+' member'+(withEmail===1?'':'s')+' from '+sendCfg.from_mailbox+'?'+(missing?(' '+missing+' without an email will be skipped.'):'')+' This emails members directly and cannot be unsent.'))return;setSendingAll(true);setErr('');setMsg('');try{const out=await api.sendDistNotices(entityId,open.dist.id,{});setMsg('Sent '+out.sent+' · failed '+out.failed+' · skipped '+out.skipped+' (from '+out.from+').');await openDist(open.dist.id);await loadSend();}catch(e){setErr(e.message);}finally{setSendingAll(false);}};
+
+  const combined=(data)=>!!(data&&(data.mode==='combined'||(data.split&&data.split.subfunds)));
+  const detailBy=(l,label)=>((l.detail||[]).find(d=>d.label===label)||{pct:0,amount:0,weight:0});
+  const sumDetail=(lines,label)=>lines.reduce((s,l)=>s+detailBy(l,label).amount,0);
+  const calcTable=(data,withNotice)=>{
+    const lines=data.lines||[];const comb=combined(data);
+    const splitRows=(data.split&&data.split.subfunds)||[];
+    return(<div>
+      {comb&&splitRows.length>0&&<div style={{...scrollBox(),marginBottom:12}} className='cl-scroll'>
+        <table style={S.table}>
+          <thead><tr><th style={S.th}>Fund</th><th style={S.thR}>Investment in Entrada</th><th style={S.thR}>Share %</th><th style={S.thR}>Distribution</th></tr></thead>
+          <tbody>
+            {splitRows.map((s,i)=>(<tr key={i}><td style={S.td}>{s.label}</td><td style={S.tdR}>{s.investment==null?'—':money(s.investment)}</td><td style={S.tdR}>{pct(s.ratio)}</td><td style={{...S.tdR,fontWeight:600,color:T.textBright}}>{money(s.portion)}</td></tr>))}
+          </tbody>
+        </table>
+      </div>}
+      <div style={{...scrollBox(),marginBottom:16}} className='cl-scroll'>
+        <table style={S.table}>
+          <thead><tr>
+            <th style={S.th}>Member</th>
+            {comb?<><th style={S.thR}>Broz Fund %</th><th style={S.thR}>Broz Fund $</th><th style={S.thR}>NCG Fund %</th><th style={S.thR}>NCG Fund $</th><th style={S.thR}>Total Distribution</th></>:<><th style={S.thR}>Equity Balance</th><th style={S.thR}>Ownership %</th><th style={S.thR}>Distribution</th></>}
+            {withNotice&&<th style={S.thC}>Notice</th>}
+          </tr></thead>
+          <tbody>
+            {lines.map((l,i)=>{const b=detailBy(l,'Broz Fund'),n=detailBy(l,'NCG Fund'),d0=(l.detail&&l.detail[0])||{weight:0,pct:0,amount:0};return(<tr key={l.id||i}>
+              <td style={S.td}>{l.member}</td>
+              {comb?<><td style={S.tdR}>{pct(b.pct)}</td><td style={S.tdR}>{money(b.amount)}</td><td style={S.tdR}>{pct(n.pct)}</td><td style={S.tdR}>{money(n.amount)}</td><td style={{...S.tdR,fontWeight:600,color:T.textBright}}>{money(l.this_dist)}</td></>:<><td style={S.tdR}>{money(d0.weight)}</td><td style={S.tdR}>{pct(d0.pct)}</td><td style={{...S.tdR,fontWeight:600,color:T.textBright}}>{money(l.this_dist)}</td></>}
+              {withNotice&&<td style={S.tdC}><button style={S.link} onClick={()=>dl(()=>api.getDistNoticePdf(entityId,open.dist.id,l.id))}>PDF</button>{l.email_status&&<div style={{fontSize:10,marginTop:2,color:l.email_status==='sent'?'#16a34a':l.email_status==='failed'?'#dc2626':'#64748b'}}>{l.email_status==='sent'?'✓ sent':l.email_status==='failed'?'✗ failed':l.email_status}</div>}</td>}
+            </tr>);})}
+            <tr>
+              <td style={S.tdBold}>Total</td>
+              {comb?<><td style={S.tdBold}></td><td style={{...S.tdBold,textAlign:'right'}}>{money(sumDetail(lines,'Broz Fund'))}</td><td style={S.tdBold}></td><td style={{...S.tdBold,textAlign:'right'}}>{money(sumDetail(lines,'NCG Fund'))}</td><td style={{...S.tdBold,textAlign:'right'}}>{money(data.totals&&data.totals.this_dist)}</td></>:<><td style={S.tdBold}></td><td style={S.tdBold}></td><td style={{...S.tdBold,textAlign:'right'}}>{money(data.totals&&data.totals.this_dist)}</td></>}
+              {withNotice&&<td style={S.tdBold}></td>}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>);
+  };
+
+  const cfgText=(label,k,rows)=>(<div style={{marginBottom:12}}><label style={S.label}>{label}</label><textarea value={(cfg&&cfg[k])||''} onChange={e=>setCfgField(k,e.target.value)} rows={rows||4} style={{...S.input,resize:'vertical',fontFamily:'inherit',minHeight:100,fontSize:14,lineHeight:1.55}}/></div>);
+
+  if(open){
+    const d=open.dist;
+    return(<div>
+      <div style={{display:'flex',alignItems:'center',gap:12,marginBottom:8}}><button style={S.btnGhost} onClick={closeDist}>&larr; All distributions</button></div>
+      <div style={{marginBottom:8}}><div style={S.h1}>Distribution #{d.dist_number}</div><div style={S.sub}>{open.fund_label}{d.dist_date?(' · '+d.dist_date):''}</div></div>
+      {err&&<div style={{...S.err,marginBottom:12}}>{err}</div>}{msg&&<div style={{...S.success,marginBottom:12}}>{msg}</div>}
+      <div style={{...S.card}}>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',flexWrap:'wrap',gap:10,marginBottom:4}}><div style={S.h2}>Distribution calculation</div><button style={S.btnExport} onClick={()=>dl(()=>api.getDistExcel(entityId,d.id))}>Export Excel</button></div>
+        <div style={{fontSize:13,color:T.textMuted,marginBottom:12}}>Total distribution: <strong style={{color:T.textBright}}>${money(d.total_amount)}</strong> · pro-rata by ownership %</div>
+        {calcTable(open,true)}
+      </div>
+      <div style={{...S.card}}>
+        <div style={S.h2}>Notice wording</div>
+        <div style={{fontSize:12,color:T.textMuted,marginBottom:14}}>Placeholders fill automatically: <code>{'{fund}'}</code>, <code>{'{member}'}</code>, <code>{'{amount}'}</code>, <code>{'{dist_date}'}</code>.</div>
+        {cfg&&<div>
+          <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(240px,1fr))',gap:12}}><div style={{marginBottom:12}}><label style={S.label}>Delivery line</label><input value={cfg.delivery||''} onChange={e=>setCfgField('delivery',e.target.value)} style={S.input}/></div><div style={{marginBottom:12}}><label style={S.label}>Sign-off</label><input value={cfg.signoff||''} onChange={e=>setCfgField('signoff',e.target.value)} style={S.input}/></div></div>
+          {cfgText('Subject heading','heading',1)}{cfgText('Greeting','greeting',1)}{cfgText('Intro paragraph','intro',4)}{cfgText('Amount line','amount_line',2)}{cfgText('Remittance intro','remit_intro',2)}{cfgText('Contact line','contact',2)}
+          <div style={{display:'flex',gap:8,marginTop:12,flexWrap:'wrap'}}><button style={{...S.btnS,opacity:savingCfg?0.6:1}} disabled={savingCfg} onClick={saveCfg}>{savingCfg?'Saving…':'Save wording'}</button><button style={{...S.btnP,opacity:gen?0.6:1}} disabled={gen} onClick={genNotices}>{gen?'Generating…':'Generate individual notices (ZIP)'}</button></div>
+        </div>}
+      </div>
+      <div style={{...S.card}}>
+        <div style={S.h2}>Email notices to members</div>
+        {sendCfg&&<div style={{fontSize:12,color:T.textMuted,marginBottom:12}}>Sent from <strong style={{color:T.textBright}}>{sendCfg.from_mailbox}</strong> ({sendCfg.from_tenant} tenant). {sendCfg.graph_configured?'Each member is emailed their own notice PDF.':<span style={{color:'#d97706'}}>Email isn’t configured for this mailbox yet.</span>}</div>}
+        {recips&&<div style={{...scrollBox(),maxHeight:320,marginBottom:12}} className='cl-scroll'>
+          <table style={S.table}><thead><tr><th style={S.th}>Member</th><th style={S.th}>Addressed as</th><th style={S.th}>Email</th><th style={S.th}>CC (optional)</th></tr></thead>
+          <tbody>{recips.map(r=>(<tr key={r.member}><td style={S.td}>{r.member}</td><td style={S.td}><input value={r.contact_name||''} onChange={e=>setRecipField(r.member,'contact_name',e.target.value)} placeholder={r.member} style={{...S.inputSm,width:'100%',minWidth:150}}/></td><td style={S.td}><input value={r.email||''} onChange={e=>setRecipField(r.member,'email',e.target.value)} placeholder='member@example.com' style={{...S.inputSm,width:'100%',minWidth:200}}/></td><td style={S.td}><input value={r.cc_email||''} onChange={e=>setRecipField(r.member,'cc_email',e.target.value)} placeholder='optional' style={{...S.inputSm,width:'100%',minWidth:160}}/></td></tr>))}</tbody></table>
+        </div>}
+        <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',marginBottom:14}}><button style={{...S.btnS,opacity:savingR?0.6:1}} disabled={savingR} onClick={saveRecips}>{savingR?'Saving…':'Save member emails'}</button>{recips&&<span style={{fontSize:12,color:T.textMuted}}>{recips.filter(r=>r.email&&r.email.trim()).length} of {recips.length} members have an email</span>}</div>
+        <div style={{borderTop:'1px solid rgba(148,163,184,0.25)',paddingTop:14}}><div style={{fontSize:12,color:T.textMuted,marginBottom:6}}>Send a test first (comma-separated):</div><div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}><input value={testTo} onChange={e=>setTestTo(e.target.value)} placeholder='jyun@banyanres.com, …' style={{...S.input,flex:1,minWidth:300}}/><button style={{...S.btnS,opacity:sendingTest?0.6:1}} disabled={sendingTest||!sendCfg} onClick={doSendTest}>{sendingTest?'Sending…':'Send test'}</button><button style={{...S.btnP,opacity:sendingAll?0.6:1}} disabled={sendingAll||!sendCfg} onClick={doSendAll}>{sendingAll?'Sending…':'Send to all members'}</button></div></div>
+      </div>
+    </div>);
+  }
+
+  return(<div>
+    <div style={{marginBottom:8}}><div style={S.h1}>Distributions</div><div style={S.sub}>Enter a total distribution; CloudLedger allocates it across members by ownership % and prepares the calculation and individual notices · {entityName}</div></div>
+    {err&&<div style={{...S.err,marginBottom:12}}>{err}</div>}{msg&&<div style={{...S.success,marginBottom:12}}>{msg}</div>}
+    <div style={{...S.card}}>
+      <div style={S.h2}>New distribution</div>
+      <div style={{display:'flex',gap:12,alignItems:'flex-end',flexWrap:'wrap'}}>
+        <div><label style={S.label}>Total distribution ($)</label><input type='number' value={total} onChange={e=>setTotal(e.target.value)} placeholder='e.g. 47397' style={{...S.input,width:180}}/></div>
+        <div><label style={S.label}>Distribution date</label><input type='date' value={distDate} onChange={e=>setDistDate(e.target.value)} style={{...S.input,width:170}}/></div>
+        <div><label style={S.label}>Ownership as of (optional)</label><input type='date' value={asOf} onChange={e=>setAsOf(e.target.value)} style={{...S.input,width:170}}/></div>
+        <button style={{...S.btnExport,opacity:busyXl?0.6:1}} disabled={busyXl||!(Number(total)>0)} onClick={exportPreviewXlsx}>{busyXl?'…':'Export Excel'}</button>
+        <button style={{...S.btnP,opacity:saving?0.6:1}} disabled={saving||!canEdit||!(Number(total)>0)} onClick={save}>{saving?'Preparing…':'Prepare distribution + notices'}</button>
+      </div>
+      <div style={{fontSize:12,color:T.textMuted,marginTop:10}}>Ownership % comes from the general ledger (contributed-capital accounts). Leave “as of” blank for current balances.</div>
+      {busyPrev&&<div style={{fontSize:12,color:T.textMuted,marginTop:10}}>Calculating…</div>}
+      {preview&&<div style={{marginTop:16}}>{calcTable(preview,false)}</div>}
+    </div>
+    <div style={{...S.card}}>
+      <div style={S.h2}>Saved distributions</div>
+      {list===null?<div style={{fontSize:13,color:T.textMuted}}>Loading…</div>:list.length===0?<div style={{fontSize:13,color:T.textMuted}}>No distributions yet.</div>:
+      <div style={{...scrollBox()}} className='cl-scroll'><table style={S.table}><thead><tr><th style={S.th}>#</th><th style={S.th}>Date</th><th style={S.thR}>Total</th><th style={S.th}>Status</th><th style={S.thC}></th></tr></thead>
+        <tbody>{list.map(x=>(<tr key={x.id}><td style={S.td}>{x.dist_number}</td><td style={S.td}>{x.dist_date||'—'}</td><td style={S.tdR}>{money(x.total_amount)}</td><td style={S.td}>{x.status}</td><td style={S.tdC}><button style={S.link} onClick={()=>openDist(x.id)}>Open</button> <button style={{...S.link,color:'#dc2626'}} onClick={()=>del(x.id)}>Delete</button></td></tr>))}</tbody></table></div>}
+    </div>
+  </div>);
+}
+
 function CapitalCalls({entityId,entityName,canEdit=true,isCLRF=false}){
   const money=n=>(n==null||n==='')?'—':Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
   const pct=n=>(Number(n||0)*100).toFixed(4)+'%';

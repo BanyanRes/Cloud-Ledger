@@ -441,6 +441,52 @@ export const api = {
     const cd = res.headers.get('content-disposition') || ''; const mm = /filename="([^"]+)"/.exec(cd);
     return { blob: await res.blob(), filename: mm ? mm[1] : 'Capital Call Notice.pdf' };
   },
+  // Distributions (Broz funds workpaper)
+  distPreview: (eid, total_amount, as_of) => request('/entities/' + eid + '/distributions/preview', { method: 'POST', body: { total_amount, as_of } }),
+  getDistPreviewExcel: async (eid, total, asOf, distDate) => {
+    const token = getToken();
+    const qs = new URLSearchParams({ total: String(total), as_of: asOf || '', dist_date: distDate || '' });
+    const res = await fetch(API_BASE + '/entities/' + eid + '/distributions/preview.xlsx?' + qs.toString(), { headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}) } });
+    if (res.status === 401) { clearToken(); window.location.reload(); return null; }
+    if (!res.ok) { let m = ''; try { m = (await res.json()).error; } catch {} throw new Error(m || ('Export failed (HTTP ' + res.status + ')')); }
+    const cd = res.headers.get('content-disposition') || ''; const mm = /filename="([^"]+)"/.exec(cd);
+    return { blob: await res.blob(), filename: mm ? mm[1] : 'Distribution Calculation.xlsx' };
+  },
+  getDists: (eid) => request('/entities/' + eid + '/distributions'),
+  getDist: (eid, id) => request('/entities/' + eid + '/distributions/' + id),
+  createDist: (eid, body) => request('/entities/' + eid + '/distributions', { method: 'POST', body }),
+  updateDist: (eid, id, body) => request('/entities/' + eid + '/distributions/' + id, { method: 'PATCH', body }),
+  deleteDist: (eid, id) => request('/entities/' + eid + '/distributions/' + id, { method: 'DELETE' }),
+  getDistSettings: (eid) => request('/entities/' + eid + '/distributions-settings'),
+  saveDistSettings: (eid, body) => request('/entities/' + eid + '/distributions-settings', { method: 'PUT', body }),
+  getDistRecipients: (eid) => request('/entities/' + eid + '/distributions-recipients'),
+  saveDistRecipients: (eid, recipients) => request('/entities/' + eid + '/distributions-recipients', { method: 'PUT', body: { recipients } }),
+  sendDistTest: (eid, id, recipients) => request('/entities/' + eid + '/distributions/' + id + '/send', { method: 'POST', body: { test: true, recipients } }),
+  sendDistNotices: (eid, id, opts) => request('/entities/' + eid + '/distributions/' + id + '/send', { method: 'POST', body: Object.assign({ confirm: true }, opts || {}) }),
+  getDistExcel: async (eid, id) => {
+    const token = getToken();
+    const res = await fetch(API_BASE + '/entities/' + eid + '/distributions/' + id + '/calc.xlsx', { headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}) } });
+    if (res.status === 401) { clearToken(); window.location.reload(); return null; }
+    if (!res.ok) { let m = ''; try { m = (await res.json()).error; } catch {} throw new Error(m || ('Export failed (HTTP ' + res.status + ')')); }
+    const cd = res.headers.get('content-disposition') || ''; const mm = /filename="([^"]+)"/.exec(cd);
+    return { blob: await res.blob(), filename: mm ? mm[1] : 'Distribution Calculation.xlsx' };
+  },
+  getDistNoticesZip: async (eid, id) => {
+    const token = getToken();
+    const res = await fetch(API_BASE + '/entities/' + eid + '/distributions/' + id + '/notices.zip', { headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}) } });
+    if (res.status === 401) { clearToken(); window.location.reload(); return null; }
+    if (!res.ok) { let m = ''; try { m = (await res.json()).error; } catch {} throw new Error(m || ('Notice generation failed (HTTP ' + res.status + ')')); }
+    const cd = res.headers.get('content-disposition') || ''; const mm = /filename="([^"]+)"/.exec(cd);
+    return { blob: await res.blob(), filename: mm ? mm[1] : 'Distribution Notices.zip' };
+  },
+  getDistNoticePdf: async (eid, id, lineId) => {
+    const token = getToken();
+    const res = await fetch(API_BASE + '/entities/' + eid + '/distributions/' + id + '/notices/' + lineId + '.pdf', { headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}) } });
+    if (res.status === 401) { clearToken(); window.location.reload(); return null; }
+    if (!res.ok) { let m = ''; try { m = (await res.json()).error; } catch {} throw new Error(m || ('Notice generation failed (HTTP ' + res.status + ')')); }
+    const cd = res.headers.get('content-disposition') || ''; const mm = /filename="([^"]+)"/.exec(cd);
+    return { blob: await res.blob(), filename: mm ? mm[1] : 'Distribution Notice.pdf' };
+  },
 
   getMemorizedReports: (eid) => request('/entities/' + eid + '/memorized-reports'),
   createMemorizedReport: (eid, body) => request('/entities/' + eid + '/memorized-reports', { method: 'POST', body }),
