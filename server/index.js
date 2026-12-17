@@ -12037,6 +12037,18 @@ require('./capitalcall').registerCapitalCallRoutes(app, {
   templatesDir: path.join(dataDir, 'templates'),
 });
 
+// Broz funds Distributions (workpaper) - allocate a distribution by GL ownership %
+// (Broz Dallas net of distributions; Broz Fund I + NCG split by Investment in Entrada,
+// then by member). Excel calc, per-member notice PDF on Banyan letterhead, and email
+// each member from jyun@banyanres.com. See server/distribution.js.
+require('./distribution').registerDistributionRoutes(app, {
+  db,
+  auth,
+  requireEntityAccess,
+  requireRole,
+  computeBalances: (eid, opts) => computeBalances(eid, opts),
+});
+
 // ═══ Administration: USC Partner Capital Account Statements (CLIP + Silsbee) ═══
 // Quarterly one-page statement for USC's interest in CLIP Property Owner (54) and
 // CLR Silsbee Property Owner (39), plus the cover email / Outlook draft. Carry-
