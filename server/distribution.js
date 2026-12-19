@@ -370,6 +370,105 @@ async function buildCalcWorkbook(fundLabel, dist, calc) {
     : [{ width: 40 }, { width: 20 }, { width: 16 }, { width: 20 }];
   for (let r = first; r <= TR; r++) for (let c = 2; c <= headers.length; c++) ws.getRow(r).getCell(c).alignment = { horizontal: 'right' };
 
+  // ── Journal Entries tab ─────────────────────────────────────────────────────
+  // Suggested booking entries, derived from the Distribution tab by live formula
+  // (no hard-coded amounts): each member debit references that member's row, and
+  // the control amounts reference the Distribution total row. Assumption: the cash
+  // is a return of the fund's Investment in Entrada. For a combined Broz I + NCG
+  // distribution, Broz Fund receives the cash and remits NCG's share via an
+  // intercompany Due to / Due from (matching the manual workpaper). Informational
+  // only — review before posting.
+  const INVEST_ACCT = 'Investment in Entrada';
+  const je = wb.addWorksheet('Journal Entries', { views: [{ showGridLines: false }] });
+  je.columns = [{ width: 6 }, { width: 52 }, { width: 18 }, { width: 18 }];
+  je.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: 0.5, right: 0.5, top: 0.6, bottom: 0.6, header: 0.3, footer: 0.3 } };
+  let jr = 1;
+  je.mergeCells('A1:D1');
+  const jt = je.getCell('A1'); jt.value = fundLabel + ' \u2014 Distribution Journal Entries';
+  jt.font = { bold: true, size: 15, color: { argb: NAVY } }; jt.alignment = { horizontal: 'center' }; je.getRow(1).height = 22;
+  je.mergeCells('A2:D2');
+  je.getCell('A2').value = (dist.dist_date ? 'Dated ' + formatLongDate(dist.dist_date) + '   \u2022   ' : '') + 'Amounts link by formula to the Distribution tab';
+  je.getCell('A2').font = { size: 10, color: { argb: 'FF64748B' } }; je.getCell('A2').alignment = { horizontal: 'center' };
+  jr = 4;
+  const jeSection = (title) => {
+    je.mergeCells('A' + jr + ':D' + jr);
+    const c = je.getCell('A' + jr); c.value = title; c.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } }; c.alignment = { indent: 1 }; je.getRow(jr).height = 18; jr++;
+    const hr = je.getRow(jr);
+    ['Ref', 'Account / Description', 'Debit', 'Credit'].forEach((h, i) => {
+      const cc = hr.getCell(i + 1); cc.value = h; cc.font = { bold: true, color: { argb: NAVY } };
+      cc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF1F6' } };
+      cc.alignment = { horizontal: i === 0 ? 'center' : (i >= 2 ? 'right' : 'left') };
+      cc.border = { bottom: { style: 'thin', color: { argb: GOLD } } };
+    });
+    jr++;
+  };
+  const jeLine = (ref, name, debit, credit, indent, bold) => {
+    const r = je.getRow(jr);
+    if (ref) { r.getCell(1).value = ref; r.getCell(1).font = { bold: true }; r.getCell(1).alignment = { horizontal: 'center' }; }
+    const nc = r.getCell(2); nc.value = name; nc.alignment = { horizontal: 'left', indent: indent == null ? 1 : indent };
+    if (bold) nc.font = { bold: true };
+    if (debit !== undefined) { const c = r.getCell(3); c.value = debit; c.numFmt = money; if (bold) c.font = { bold: true }; }
+    if (credit !== undefined) { const c = r.getCell(4); c.value = credit; c.numFmt = money; if (bold) c.font = { bold: true }; }
+    jr++;
+    return r.number;
+  };
+  const jeTotal = (fromRow, toRow) => {
+    const r = je.getRow(jr);
+    r.getCell(3).value = { formula: `SUM(C${fromRow}:C${toRow})` };
+    r.getCell(4).value = { formula: `SUM(D${fromRow}:D${toRow})` };
+    [3, 4].forEach((c) => { r.getCell(c).numFmt = money; r.getCell(c).font = { bold: true }; r.getCell(c).border = { top: { style: 'thin', color: { argb: NAVY } }, bottom: { style: 'double', color: { argb: NAVY } } }; });
+    jr++;
+  };
+  const jeNarr = (text) => {
+    je.mergeCells('A' + jr + ':D' + jr);
+    const c = je.getCell('A' + jr); c.value = text; c.font = { italic: true, size: 9, color: { argb: 'FF64748B' } }; c.alignment = { horizontal: 'left', indent: 1 }; jr++;
+  };
+
+  if (combined) {
+    const brozTot = `Distribution!C${TR}`, ncgTot = `Distribution!E${TR}`, grand = `Distribution!F${TR}`;
+    const brozMembers = [], ncgMembers = [];
+    calc.lines.forEach((l, idx) => {
+      const b = detailBy(l, 'Broz Fund'), n = detailBy(l, 'NCG Fund');
+      if (b.amount > 0.005) brozMembers.push({ member: l.member, row: first + idx });
+      if (n.amount > 0.005) ncgMembers.push({ member: l.member, row: first + idx });
+    });
+    const sub = (calc.split && calc.split.subfunds) || [];
+    const subBroz = (sub[0] && sub[0].label) || 'Broz Fund';
+    const subNcg = (sub[1] && sub[1].label) || 'NCG Fund';
+    // Broz Fund (receives the cash; remits NCG's share)
+    jeSection(subBroz);
+    let s = jr;
+    jeLine('1)', 'Cash', { formula: grand }, undefined, 1);
+    jeLine('', INVEST_ACCT, undefined, { formula: brozTot }, 3);
+    jeLine('', 'Due to ' + subNcg, undefined, { formula: ncgTot }, 3);
+    jeTotal(s, jr - 1); jeNarr('To record cash received from the ' + INVEST_ACCT + ' distribution and the amount due to ' + subNcg + '.'); jr++;
+    s = jr;
+    brozMembers.forEach((m, i) => jeLine(i === 0 ? '2)' : '', m.member, { formula: `Distribution!C${m.row}` }, undefined, 1));
+    jeLine('', 'Cash', undefined, { formula: `SUM(C${s}:C${jr - 1})` }, 3);
+    jeTotal(s, jr - 1); jeNarr('To record distributions to ' + subBroz + ' members.'); jr++;
+    s = jr;
+    jeLine('3)', 'Due to ' + subNcg, { formula: ncgTot }, undefined, 1);
+    jeLine('', 'Cash', undefined, { formula: ncgTot }, 3);
+    jeTotal(s, jr - 1); jeNarr('To remit ' + subNcg + '\u2019s share of the distribution.'); jr += 2;
+    // NCG Fund (settles via the intercompany)
+    jeSection(subNcg);
+    s = jr;
+    jeLine('1)', 'Due from ' + subBroz, { formula: ncgTot }, undefined, 1);
+    jeLine('', INVEST_ACCT, undefined, { formula: ncgTot }, 3);
+    jeTotal(s, jr - 1); jeNarr('To record ' + subNcg + ' share of the ' + INVEST_ACCT + ' distribution.'); jr++;
+    s = jr;
+    ncgMembers.forEach((m, i) => jeLine(i === 0 ? '2)' : '', m.member, { formula: `Distribution!E${m.row}` }, undefined, 1));
+    jeLine('', 'Due from ' + subBroz, undefined, { formula: `SUM(C${s}:C${jr - 1})` }, 3);
+    jeTotal(s, jr - 1); jeNarr('To record distributions to ' + subNcg + ' members.');
+  } else {
+    jeSection(fundLabel);
+    const s = jr;
+    calc.lines.forEach((l, idx) => jeLine(idx === 0 ? '1)' : '', l.member, { formula: `Distribution!D${first + idx}` }, undefined, 1));
+    jeLine('', 'Cash', undefined, { formula: `SUM(C${s}:C${jr - 1})` }, 3);
+    jeTotal(s, jr - 1); jeNarr('To record distributions to members.');
+  }
+
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
